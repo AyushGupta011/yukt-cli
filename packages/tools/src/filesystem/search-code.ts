@@ -4,6 +4,7 @@ import { spawn } from 'child_process';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
 import { isSensitiveFile, resolveSafePath } from './path-security.js';
+import { scrubEnv } from '../env-scrubber.js';
 
 export const SearchCodeInput = z.object({
   query: z.string(),
@@ -43,7 +44,11 @@ export const searchCodeTool: Tool = {
       args.push(query, '.');
 
       return new Promise((resolve) => {
-        const proc = spawn('grep', args, { cwd: safePath, shell: true });
+        const proc = spawn('grep', args, {
+          cwd: safePath,
+          shell: true,
+          env: scrubEnv(process.env),
+        });
         let stdout = '';
         let stderr = '';
         

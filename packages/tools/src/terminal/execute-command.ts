@@ -4,6 +4,7 @@ import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
 import { resolveSafePath } from '../filesystem/path-security.js';
 import { PolicyEngine } from '../policy-engine.js';
+import { scrubEnv } from '../env-scrubber.js';
 
 export const ExecuteCommandInput = z.object({
   command: z.string(),
@@ -37,7 +38,12 @@ export const executeCommandTool = (policyEngine: PolicyEngine): Tool => ({
       const safeCwd = resolveSafePath(cwd, context.workspaceDir);
       
       return new Promise((resolve) => {
-        const proc = spawn(command, { shell: true, cwd: safeCwd, signal: context.signal });
+        const proc = spawn(command, {
+          shell: true,
+          cwd: safeCwd,
+          signal: context.signal,
+          env: scrubEnv(process.env),
+        });
         let stdout = '';
         let stderr = '';
         

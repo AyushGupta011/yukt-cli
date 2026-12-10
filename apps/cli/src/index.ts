@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import { Command } from 'commander';
 import { APP_VERSION, APP_NAME } from '@yukt/shared';
 import { startInteractive } from './commands/interactive.js';

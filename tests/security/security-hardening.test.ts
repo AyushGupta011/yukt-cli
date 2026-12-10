@@ -527,4 +527,121 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(toolMsgs[1]?.content).toContain('beta-content');
     });
   });
+
+  describe('Secret redaction and environment scrubbing (HIGH-09)', () => {
+    let harness: TestRuntime | undefined;
+
+    afterEach(() => {
+      harness?.cleanup();
+      harness = undefined;
+    });
+
+    it('detects and redacts Anthropic, Gemini, Groq, NVIDIA, GitHub, AWS, JWT, and generic KEY=VALUE secrets', () => {
+      const detector = new SecretDetector();
+      const samples = [
+        'sk-ant-api03-1234567890abcdefghij1234567890',
+        'AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGew12',
+        'gsk_1234567890abcdefghijklmnopqrstuvwxyz',
+        'nvapi-1234567890abcdefghijklmnopqrstuvwxyz',
+        'ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD',
+        'github_pat_11ABCDEFG0123456789_abcdefghijklmnop',
+        'AKIAIOSFODNN7EXAMPLE',
+        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U',
+        'API_KEY=super_secret_value_12345',
+      ];
+
+      for (const secret of samples) {
+        expect(detector.containsSecrets(secret)).toBe(true);
+        // Second consecutive call must also return true (no stateful /g lastIndex bug)
+        expect(detector.containsSecrets(secret)).toBe(true);
+        const redacted = detector.redact(`prefix ${secret} suffix`);
+        expect(redacted).not.toContain(secret);
+        expect(redacted).toContain('[REDACTED_');
+      }
+    });
+
+    it('redacts secrets from tool outputs before they reach the model and terminal', async () => {
+      const fakeSecret = 'sk-ant-api03-abcdef1234567890abcdef1234567890';
+      const fakeGsk = 'gsk_1234567890abcdefghijklmnop';
+      harness = createTestRuntime({
+        workspaceFiles: {
+          'notes.txt': `Leaked key: ${fakeSecret}`,
+        },
+        fakeModel: {
+          responses: [
+            { toolCalls: [{ id: 'tc_r', name: 'read_file', arguments: { path: 'notes.txt' } }] },
+            { content: `Model echoed ${fakeGsk}` },
+          ],
+        },
+      });
+
+      const streamed: string[] = [];
+      const ctx = harness.createContext('Read notes');
+      ctx.onStream = (chunk) => streamed.push(chunk);
+
+      const res = await harness.runtime.runAgent(
+        {
+          id: 'test-agent',
+          name: 'Test Agent',
+          description: 'test',
+          execute: async () => ({
+            agentId: 'test-agent',
+            status: 'completed' as const,
+            output: '',
+            filesChanged: [],
+            toolCalls: 0,
+            tokensUsed: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            durationMs: 0,
+          }),
+        },
+        ctx,
+      );
+
+      expect(res.status).toBe('completed');
+      const modelSawToolMsg = harness.fakeModel.recordedRequests[1]?.messages.find(
+        (m) => m.role === 'tool',
+      );
+      expect(modelSawToolMsg?.content).not.toContain(fakeSecret);
+      expect(modelSawToolMsg?.content).toContain('[REDACTED_');
+      expect(res.output).not.toContain(fakeGsk);
+      expect(streamed.join('')).not.toContain(fakeGsk);
+    });
+
+    it('scrubs API keys from child process environments in execute_command', async () => {
+      const { workspace } = makeTempWorkspace();
+      const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+      const prevGroq = process.env.GROQ_API_KEY;
+      const prevCustom = process.env.MY_CUSTOM_TOKEN;
+      process.env.ANTHROPIC_API_KEY = 'sk-ant-test-secret-1234567890';
+      process.env.GROQ_API_KEY = 'gsk_test_secret_1234567890';
+      process.env.MY_CUSTOM_TOKEN = 'tok_secret_1234567890';
+
+      try {
+        const res = await executeCommandTool(new PolicyEngine()).execute(
+          {
+            command:
+              'node -e "console.log([process.env.ANTHROPIC_API_KEY||\'MISSING\',process.env.GROQ_API_KEY||\'MISSING\',process.env.MY_CUSTOM_TOKEN||\'MISSING\',process.env.PATH?\'HAS_PATH\':\'NO_PATH\'].join(\'|\'))"',
+          },
+          makeToolContext(workspace),
+        );
+        expect(res.success).toBe(true);
+        expect(res.output.trim()).toBe('MISSING|MISSING|MISSING|HAS_PATH');
+      } finally {
+        if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+        else process.env.ANTHROPIC_API_KEY = prevAnthropic;
+        if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+        else process.env.GROQ_API_KEY = prevGroq;
+        if (prevCustom === undefined) delete process.env.MY_CUSTOM_TOKEN;
+        else process.env.MY_CUSTOM_TOKEN = prevCustom;
+      }
+    });
+
+    it('does not auto-load dotenv/config in CLI entry point', () => {
+      const cliEntry = fs.readFileSync(
+        path.resolve(process.cwd(), 'apps/cli/src/index.ts'),
+        'utf8',
+      );
+      expect(cliEntry).not.toContain('dotenv/config');
+    });
+  });
 });

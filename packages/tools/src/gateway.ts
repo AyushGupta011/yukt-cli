@@ -116,11 +116,12 @@ export class ToolGateway {
       return this.sanitizeResult(rawResult);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unknown error occurred.';
-      context.logger.error({ err, toolName }, 'Tool execution failed');
+      const safeMessage = this.safety ? this.safety.validateOutput(message) : message;
+      context.logger.error({ toolName, error: safeMessage }, 'Tool execution failed');
       return this.sanitizeResult({
         success: false,
         output: '',
-        error: message,
+        error: safeMessage,
         durationMs: Date.now() - startTime,
       });
     }

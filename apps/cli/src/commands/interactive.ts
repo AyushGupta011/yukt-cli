@@ -30,7 +30,7 @@ export async function startInteractive(options: InteractiveOptions) {
     process.exit(1);
   }
 
-  const { agents, eventBus, createAgentContext } = appContext;
+  const { agents, eventBus, safetyLayer, createAgentContext } = appContext;
   const supervisor = agents.get('supervisor') as SupervisorAgent;
   const workspaceName = path.basename(dir);
 
@@ -129,16 +129,20 @@ export async function startInteractive(options: InteractiveOptions) {
           controller.clearStream();
           controller.addMessage({ id: randomUUID(), role: 'system', content: 'Run interrupted by user.' });
         } else if (result.status === 'failed' || result.status === 'budget_exceeded') {
-          controller.setError(`Task ${result.status}: ${result.error}`);
+          controller.setError(`Task ${result.status}: ${safetyLayer.validateOutput(result.error || '')}`);
         } else {
           // Move final output to messages
           controller.clearStream();
-          controller.addMessage({ id: randomUUID(), role: 'assistant', content: result.output });
+          controller.addMessage({
+            id: randomUUID(),
+            role: 'assistant',
+            content: safetyLayer.validateOutput(result.output),
+          });
         }
       } catch (err: any) {
         controller.setProcessing(false);
         controller.setStreaming(false);
-        controller.setError(err.message || 'Unknown error');
+        controller.setError(safetyLayer.validateOutput(err.message || 'Unknown error'));
       } finally {
         if (activeAbortController === abortController) {
           activeAbortController = null;

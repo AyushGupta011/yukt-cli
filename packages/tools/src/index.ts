@@ -2,6 +2,7 @@ export * from './types.js';
 export * from './gateway.js';
 export * from './policy-engine.js';
 export * from './permission-manager.js';
+export * from './env-scrubber.js';
 export * from './filesystem/read-file.js';
 export * from './filesystem/write-file.js';
 export * from './filesystem/edit-file.js';

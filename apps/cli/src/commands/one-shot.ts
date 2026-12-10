@@ -48,9 +48,9 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
   process.on('SIGINT', () => controller.abort());
   process.on('SIGTERM', () => controller.abort());
 
-  // Stream output directly to stdout
+  // Stream output directly to stdout (already redacted by AgentRuntime, safeguard here too)
   const onStream = (chunk: string) => {
-    process.stdout.write(chunk);
+    process.stdout.write(appContext.safetyLayer.validateOutput(chunk));
   };
 
   console.log(`\nYukt v${(await import('@yukt/shared')).APP_VERSION} — running in workspace: ${path.basename(dir)}\n`);
@@ -92,7 +92,7 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
     }
 
     if (result.status === 'failed' || result.status === 'budget_exceeded') {
-      console.error(`\n[yukt] Task ${result.status}: ${result.error}`);
+      console.error(`\n[yukt] Task ${result.status}: ${appContext.safetyLayer.validateOutput(result.error || '')}`);
       process.exit(result.status === 'budget_exceeded' ? 2 : 1);
     }
 

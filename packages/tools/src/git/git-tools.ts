@@ -2,12 +2,13 @@ import { z } from 'zod';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
 import { spawn } from 'child_process';
+import { scrubEnv } from '../env-scrubber.js';
 
 const EmptyInput = z.object({});
 
 async function runGit(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('git', args, { cwd });
+    const proc = spawn('git', args, { cwd, env: scrubEnv(process.env) });
     let stdout = '';
     let stderr = '';
     proc.stdout.on('data', (d) => stdout += d.toString());

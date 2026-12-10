@@ -128,17 +128,19 @@ export class AgentRuntime {
         });
 
         let response;
-        let streamedContent = '';
 
         // Use streaming if the model supports it, otherwise fall back to generate
         if (context.model.supportsStreaming) {
           response = await this.streamGenerate(request, context, (chunk) => {
-            streamedContent += chunk;
-            context.onStream(chunk);
+            context.onStream(context.safety.validateOutput(chunk));
           });
         } else {
           response = await context.provider.generate(request);
         }
+        response = {
+          ...response,
+          content: context.safety.validateOutput(response.content),
+        };
 
         const iterInTokens = response.usage?.inputTokens || 0;
         const iterOutTokens = response.usage?.outputTokens || 0;
@@ -222,10 +224,11 @@ export class AgentRuntime {
         error?.name === 'CancellationError' ||
         error?.name === 'AbortError';
       const isBudget = error instanceof BudgetExceededError || error?.name === 'BudgetExceededError';
+      const safeError = context.safety.validateOutput(error.message || 'Unknown error');
       const result: AgentResult = {
         agentId: agent.id,
         status: isCancelled ? 'cancelled' : isBudget ? 'budget_exceeded' : 'failed',
-        error: error.message || 'Unknown error',
+        error: safeError,
         output: '',
         filesChanged: [],
         toolCalls: toolCallsCount,
@@ -241,7 +244,7 @@ export class AgentRuntime {
         type: 'agent.failed',
         sessionId: context.sessionId,
         agentId: agent.id,
-        error: error.message,
+        error: safeError,
         timestamp: new Date()
       });
 
@@ -282,6 +285,33 @@ export class AgentRuntime {
       }
     };
 
+    let pendingStreamBuffer = '';
+    const flushStreamBuffer = (forceAll: boolean): void => {
+      if (!pendingStreamBuffer) return;
+      if (forceAll) {
+        const safe = context.safety.validateOutput(pendingStreamBuffer);
+        if (safe) onChunk(safe);
+        pendingStreamBuffer = '';
+        return;
+      }
+      const lastSpaceIdx = Math.max(
+        pendingStreamBuffer.lastIndexOf(' '),
+        pendingStreamBuffer.lastIndexOf('\n'),
+        pendingStreamBuffer.lastIndexOf('\t'),
+      );
+      if (lastSpaceIdx >= 0) {
+        const flushable = pendingStreamBuffer.slice(0, lastSpaceIdx + 1);
+        pendingStreamBuffer = pendingStreamBuffer.slice(lastSpaceIdx + 1);
+        const safe = context.safety.validateOutput(flushable);
+        if (safe) onChunk(safe);
+      } else if (pendingStreamBuffer.length > 256) {
+        const flushable = pendingStreamBuffer.slice(0, pendingStreamBuffer.length - 128);
+        pendingStreamBuffer = pendingStreamBuffer.slice(pendingStreamBuffer.length - 128);
+        const safe = context.safety.validateOutput(flushable);
+        if (safe) onChunk(safe);
+      }
+    };
+
     try {
       const stream = context.provider.stream(request);
       for await (const event of stream) {
@@ -290,16 +320,19 @@ export class AgentRuntime {
         }
 
         switch (event.type) {
-          case 'content':
-            content += event.content || '';
-            onChunk(event.content || '');
+          case 'content': {
+            const delta = event.content || '';
+            content += delta;
+            pendingStreamBuffer += delta;
+            flushStreamBuffer(false);
             this.eventBus.emit({
               type: 'model.stream.delta',
               sessionId: context.sessionId,
-              content: event.content || '',
+              content: context.safety.validateOutput(delta),
               timestamp: new Date()
             });
             break;
+          }
           case 'tool_call_start':
             if (event.toolCall?.id && event.toolCall.name) {
               const initialArgs =
@@ -359,6 +392,7 @@ export class AgentRuntime {
         }
       }
       finalizeToolCallBuffers();
+      flushStreamBuffer(true);
       if (context.signal.aborted) {
         throw new CancellationError('Agent execution aborted');
       }
@@ -457,7 +491,9 @@ export class AgentRuntime {
           logger: context.logger as any
         });
 
-        const resultContent = result.output || result.error || '';
+        const rawResultContent = result.output || result.error || '';
+        const resultContent = context.safety.validateOutput(rawResultContent);
+        const sanitizedError = result.error ? context.safety.validateOutput(result.error) : undefined;
 
         // Track file changes in task state
         if (['write_file', 'edit_file', 'create_file'].includes(toolName)) {
@@ -476,7 +512,7 @@ export class AgentRuntime {
             type: 'tool.completed',
             sessionId: context.sessionId,
             toolName,
-            result,
+            result: { ...result, output: resultContent, error: sanitizedError },
             timestamp: new Date()
           });
         } else {
@@ -484,7 +520,7 @@ export class AgentRuntime {
             type: 'tool.failed',
             sessionId: context.sessionId,
             toolName,
-            error: result.error || 'Unknown tool error',
+            error: sanitizedError || 'Unknown tool error',
             timestamp: new Date()
           });
         }
