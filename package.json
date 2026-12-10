@@ -11,13 +11,13 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build -w @yukt/shared && npm run build -w @yukt/config && npm run build -w @yukt/storage && npm run build -w @yukt/models && npm run build -w @yukt/tools && npm run build -w @yukt/context && npm run build -w @yukt/safety && npm run build -w @yukt/core && npm run build -w @yukt/agents && npm run build -w @yukt/tui && npm run build -w yukt",
-    "dev": "npm run dev --workspaces --if-present",
+    "build": "pnpm -r build",
+    "dev": "pnpm -r --parallel --if-present dev",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write \"**/*.{ts,tsx,json,md}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,json,md}\"",
-    "typecheck": "npm run typecheck -w @yukt/shared && npm run typecheck -w @yukt/config && npm run typecheck -w @yukt/storage && npm run typecheck -w @yukt/models && npm run typecheck -w @yukt/tools && npm run typecheck -w @yukt/context && npm run typecheck -w @yukt/safety && npm run typecheck -w @yukt/core && npm run typecheck -w @yukt/agents && npm run typecheck -w @yukt/tui && npm run typecheck -w yukt",
+    "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:watch": "vitest watch",
     "test:e2e": "vitest run --config vitest.e2e.config.ts --passWithNoTests",
