@@ -42,6 +42,7 @@ export async function startInteractive(options: InteractiveOptions) {
 
   // Controller reference — populated once React renders
   let tuiController: AppController | null = null;
+  let activeAbortController: AbortController | null = null;
 
   // Wire EventBus → TUI updates
   eventBus.on('agent.started', (e) => {
@@ -108,6 +109,7 @@ export async function startInteractive(options: InteractiveOptions) {
     // Pipeline runs silently — no agent status display
 
     const abortController = new AbortController();
+    activeAbortController = abortController;
 
     createAgentContext(
       prompt,
@@ -123,8 +125,11 @@ export async function startInteractive(options: InteractiveOptions) {
         controller.setStreaming(false);
         controller.setProcessing(false);
 
-        if (result.status === 'failed') {
-          controller.setError(`Task failed: ${result.error}`);
+        if (result.status === 'cancelled') {
+          controller.clearStream();
+          controller.addMessage({ id: randomUUID(), role: 'system', content: 'Run interrupted by user.' });
+        } else if (result.status === 'failed' || result.status === 'budget_exceeded') {
+          controller.setError(`Task ${result.status}: ${result.error}`);
         } else {
           // Move final output to messages
           controller.clearStream();
@@ -134,8 +139,15 @@ export async function startInteractive(options: InteractiveOptions) {
         controller.setProcessing(false);
         controller.setStreaming(false);
         controller.setError(err.message || 'Unknown error');
+      } finally {
+        if (activeAbortController === abortController) {
+          activeAbortController = null;
+        }
       }
     }).catch((err) => {
+      if (activeAbortController === abortController) {
+        activeAbortController = null;
+      }
       controller.setProcessing(false);
       controller.setError(`Initialization error: ${err.message}`);
     });
@@ -164,20 +176,36 @@ export async function startInteractive(options: InteractiveOptions) {
   const modelsList = appContext.modelRegistry.list();
   const availableModels = modelsList.map(m => ({ label: `${m.provider}/${m.id} (${m.costTier})`, value: m.id }));
 
+  const onCancelRun = () => {
+    if (activeAbortController && !activeAbortController.signal.aborted) {
+      activeAbortController.abort();
+      if (pendingPermissionResolve) {
+        pendingPermissionResolve('deny');
+        pendingPermissionResolve = null;
+        tuiController?.clearPermission();
+      }
+    }
+  };
+
   const { waitUntilExit } = render(
     React.createElement(App, {
       model: currentModelName,
       workspaceName,
       onSubmitPrompt,
       onPermissionResponse,
+      onCancelRun,
       startTime: new Date(),
       availableModels,
     })
   );
 
-  // Handle SIGINT gracefully
+  // First Ctrl+C cancels active run; second Ctrl+C (or when idle) exits cleanly
   process.on('SIGINT', () => {
-    process.exit(0);
+    if (activeAbortController && !activeAbortController.signal.aborted) {
+      onCancelRun();
+      return;
+    }
+    process.exit(130);
   });
 
   await waitUntilExit();

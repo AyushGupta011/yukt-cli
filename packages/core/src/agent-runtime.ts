@@ -1,6 +1,6 @@
 import { ToolGateway } from '@yukt/tools';
 import { ToolDefinition, GenerateRequest, GenerateResponse } from '@yukt/models';
-import { BudgetExceededError, Message, AgentResult, ToolCall } from '@yukt/shared';
+import { BudgetExceededError, CancellationError, Message, AgentResult, ToolCall } from '@yukt/shared';
 import { AgentContext, Agent, EventBus } from './types.js';
 
 /**
@@ -91,7 +91,7 @@ export class AgentRuntime {
     try {
       while (true) {
         if (context.signal.aborted) {
-          throw new Error('Agent execution aborted');
+          throw new CancellationError('Agent execution aborted');
         }
 
         // Record iteration and enforce step/token/time/cost budget
@@ -185,6 +185,9 @@ export class AgentRuntime {
           toolCallsCount += response.toolCalls.length;
           const toolResults = await this.executeToolCalls(response.toolCalls, context);
           context.messages.push(...toolResults);
+          if (context.signal.aborted) {
+            throw new CancellationError('Agent execution aborted');
+          }
         } else {
           // LLM returned final text — done
           const result: AgentResult = {
@@ -213,10 +216,15 @@ export class AgentRuntime {
         }
       }
     } catch (error: any) {
+      const isCancelled =
+        context.signal.aborted ||
+        error instanceof CancellationError ||
+        error?.name === 'CancellationError' ||
+        error?.name === 'AbortError';
       const isBudget = error instanceof BudgetExceededError || error?.name === 'BudgetExceededError';
       const result: AgentResult = {
         agentId: agent.id,
-        status: isBudget ? 'budget_exceeded' : 'failed',
+        status: isCancelled ? 'cancelled' : isBudget ? 'budget_exceeded' : 'failed',
         error: error.message || 'Unknown error',
         output: '',
         filesChanged: [],
@@ -277,7 +285,9 @@ export class AgentRuntime {
     try {
       const stream = context.provider.stream(request);
       for await (const event of stream) {
-        if (context.signal.aborted) break;
+        if (context.signal.aborted) {
+          throw new CancellationError('Agent execution aborted');
+        }
 
         switch (event.type) {
           case 'content':
@@ -349,9 +359,18 @@ export class AgentRuntime {
         }
       }
       finalizeToolCallBuffers();
+      if (context.signal.aborted) {
+        throw new CancellationError('Agent execution aborted');
+      }
     } catch (err: unknown) {
-      // If streaming fails, fall back to non-streaming
-      void err;
+      if (
+        context.signal.aborted ||
+        err instanceof CancellationError ||
+        (err instanceof Error && (err.name === 'CancellationError' || err.name === 'AbortError'))
+      ) {
+        throw err instanceof CancellationError ? err : new CancellationError('Agent execution aborted');
+      }
+      // Only fall back to non-streaming for non-abort stream failures
       return await context.provider.generate(request);
     }
 
@@ -370,7 +389,16 @@ export class AgentRuntime {
 
     for (let idx = 0; idx < toolCalls.length; idx++) {
       const call = toolCalls[idx];
-      if (context.signal.aborted) break;
+      if (context.signal.aborted) {
+        for (let j = idx; j < toolCalls.length; j++) {
+          results.push({
+            role: 'tool',
+            toolCallId: toolCalls[j].id,
+            content: 'Tool execution aborted by user.',
+          });
+        }
+        return results;
+      }
 
       context.safety.recordToolCall();
       const toolBudget = context.safety.checkBudget();

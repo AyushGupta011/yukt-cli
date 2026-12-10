@@ -418,7 +418,76 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(harness.fakeModel.getCallCount()).toBe(1);
     });
 
-    it.todo('handles Ctrl+C / AbortSignal without orphaned tool calls');
+    it('handles Ctrl+C / AbortSignal without orphaned tool calls', async () => {
+      // 1. Mid-stream abort must NOT fall back to generate()
+      const abortController1 = new AbortController();
+      harness = createTestRuntime({
+        fakeModel: {
+          responses: [
+            { content: 'Part one Part two Part three', chunkSize: 5, delayMs: 25 },
+            { content: 'Should never run' },
+          ],
+        },
+      });
+
+      setTimeout(() => abortController1.abort(), 15);
+      const streamAbortRes = await harness.run('Stream and abort', abortController1.signal);
+      expect(streamAbortRes.status).toBe('cancelled');
+      expect(harness.fakeModel.getCallCount()).toBe(1);
+      harness.cleanup();
+
+      // 2. Abort mid tool-loop must emit synthetic tool results for all remaining tool calls
+      const abortController2 = new AbortController();
+      const permTriggerAbort = new DefaultPermissionManager(
+        async () => {
+          abortController2.abort();
+          return 'allow';
+        },
+        'ask',
+        'ask',
+      );
+      harness = createTestRuntime({
+        workspaceFiles: { 'a.txt': 'alpha', 'b.txt': 'beta' },
+        permissions: permTriggerAbort,
+        fakeModel: {
+          responses: [
+            {
+              toolCalls: [
+                { id: 'call_1', name: 'write_file', arguments: { path: 'x.txt', content: '1' } },
+                { id: 'call_2', name: 'write_file', arguments: { path: 'y.txt', content: '2' } },
+              ],
+            },
+            { content: 'Done' },
+          ],
+        },
+      });
+
+      const ctx = harness.createContext('Two tool calls then abort', abortController2.signal);
+      const dummyAgent = {
+        id: 'test-agent',
+        name: 'Test Agent',
+        description: 'test',
+        execute: async () => ({
+          agentId: 'test-agent',
+          status: 'cancelled' as const,
+          output: '',
+          filesChanged: [],
+          toolCalls: 0,
+          tokensUsed: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+          durationMs: 0,
+        }),
+      };
+      const toolAbortRes = await harness.runtime.runAgent(dummyAgent, ctx);
+
+      expect(toolAbortRes.status).toBe('cancelled');
+      const assistantWithCalls = ctx.messages.find(
+        (m) => m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0,
+      );
+      expect(assistantWithCalls?.toolCalls).toHaveLength(2);
+      const toolResults = ctx.messages.filter((m) => m.role === 'tool');
+      expect(toolResults.map((m) => m.toolCallId)).toEqual(['call_1', 'call_2']);
+      expect(toolResults[1]?.content.toLowerCase()).toContain('abort');
+    });
 
     it('assembles streaming tool-call arguments by id/index when delta chunks omit name', async () => {
       harness = createTestRuntime({

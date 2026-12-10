@@ -1,5 +1,5 @@
 import React, { useState, useCallback } from 'react';
-import { Box } from 'ink';
+import { Box, useInput } from 'ink';
 import { AgentStatus } from './components/AgentPipeline.js';
 import { MessageList, Message } from './components/MessageList.js';
 import { StreamingOutput } from './components/StreamingOutput.js';
@@ -48,6 +48,7 @@ export interface AppProps {
   initialState?: Partial<AppState>;
   onSubmitPrompt: (prompt: string, controller: AppController) => void;
   onPermissionResponse: (response: 'allow' | 'allow_session' | 'deny', toolName: string) => void;
+  onCancelRun?: () => void;
   model: string;
   workspaceName: string;
   startTime?: Date;
@@ -60,6 +61,7 @@ export const App: React.FC<AppProps> = ({
   initialState,
   onSubmitPrompt,
   onPermissionResponse,
+  onCancelRun,
   model,
   workspaceName,
   startTime = new Date(),
@@ -162,6 +164,12 @@ export const App: React.FC<AppProps> = ({
   };
 
   const [dialogState, setDialogState] = useState<{ type: 'agents' | 'models' | 'connect_provider' | 'input_api_key', provider?: string } | null>(null);
+
+  useInput((_input, key) => {
+    if (key.escape && state.isProcessing && onCancelRun) {
+      onCancelRun();
+    }
+  });
 
   const handleSubmit = useCallback((prompt: string) => {
     if (state.isProcessing) return;

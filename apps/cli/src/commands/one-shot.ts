@@ -86,9 +86,14 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
   try {
     const result = await supervisor.execute(agentContext);
 
-    if (result.status === 'failed') {
-      console.error(`\n[yukt] Task failed: ${result.error}`);
-      process.exit(1);
+    if (result.status === 'cancelled' || controller.signal.aborted) {
+      console.log('\n[yukt] Interrupted.');
+      process.exit(130);
+    }
+
+    if (result.status === 'failed' || result.status === 'budget_exceeded') {
+      console.error(`\n[yukt] Task ${result.status}: ${result.error}`);
+      process.exit(result.status === 'budget_exceeded' ? 2 : 1);
     }
 
     console.log(`\n\nCompleted in ${(result.durationMs / 1000).toFixed(1)}s`);
