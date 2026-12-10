@@ -4,17 +4,32 @@ import * as path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   AutoPermissionManager,
+  DefaultPermissionManager,
   editFileTool,
+  executeCommandTool,
+  gitCommitTool,
+  gitPushTool,
   isPathWithinWorkspace,
   listDirectoryTool,
   PathFsOps,
+  PolicyEngine,
   readFileTool,
   resolveSafePath,
   searchFilesTool,
   ToolContext,
+  ToolGateway,
   writeFileTool,
 } from '../../packages/tools/src/index.js';
-import { WorkspaceGuard } from '../../packages/safety/src/index.js';
+import {
+  BudgetEnforcer,
+  CommandClassifier,
+  InputSafetyFilter,
+  OutputSafetyFilter,
+  PromptInjectionDetector,
+  SafetyLayer,
+  SecretDetector,
+  WorkspaceGuard,
+} from '../../packages/safety/src/index.js';
 
 function makeToolContext(workspaceDir: string): ToolContext {
   return {
@@ -198,8 +213,132 @@ describe('Phase 1B security and core-loop hardening', () => {
   });
 
   describe('Command policy & approval enforcement', () => {
-    it.todo('blocks or requires approval for chained commands like `ls; rm -rf ~`');
-    it.todo('does not falsely block `git add .` via substring match');
+    it('blocks or requires approval for chained commands like `ls; rm -rf ~` and subshells', () => {
+      const policy = new PolicyEngine();
+      expect(policy.evaluateCommand('ls')).toBe('allow');
+      expect(policy.evaluateCommand('git status')).toBe('allow');
+      expect(policy.evaluateCommand('pwd')).toBe('allow');
+
+      // Chained, piped, subshell, and redirection commands must NOT auto-allow
+      expect(policy.evaluateCommand('ls; rm -rf ~')).not.toBe('allow');
+      expect(policy.evaluateCommand('ls && rm -rf /tmp')).not.toBe('allow');
+      expect(policy.evaluateCommand('ls || whoami')).not.toBe('allow');
+      expect(policy.evaluateCommand('ls | cat')).not.toBe('allow');
+      expect(policy.evaluateCommand('echo $(rm -rf /tmp)')).not.toBe('allow');
+      expect(policy.evaluateCommand('echo `whoami`')).not.toBe('allow');
+      expect(policy.evaluateCommand('ls > out.txt')).not.toBe('allow');
+      expect(policy.evaluateCommand('cat .env')).toBe('deny');
+      expect(policy.evaluateCommand('cat ../outside.txt')).not.toBe('allow');
+    });
+
+    it('does not falsely block `git add .` via substring match', () => {
+      const policy = new PolicyEngine();
+      const decision = policy.evaluateCommand('git add .');
+      expect(decision).toBe('ask');
+      expect(decision).not.toBe('block');
+      expect(decision).not.toBe('deny');
+    });
+
+    it('denies git_push by default, asks for git_commit, and honors PolicyEngine rules + SafetyLayer in ToolGateway', async () => {
+      const { workspace } = makeTempWorkspace();
+      const policy = new PolicyEngine();
+      policy.addRule({
+        pattern: /^echo\s+custom-deny$/,
+        decision: 'deny',
+        reason: 'Custom rule denial',
+      });
+
+      const safety = new SafetyLayer(
+        new InputSafetyFilter(),
+        new OutputSafetyFilter(new SecretDetector()),
+        new CommandClassifier(),
+        new WorkspaceGuard(workspace),
+        new PromptInjectionDetector(),
+        new BudgetEnforcer({}),
+      );
+
+      const gateway = new ToolGateway(policy, safety);
+      gateway.register(executeCommandTool(policy));
+      gateway.register(gitPushTool);
+      gateway.register(gitCommitTool);
+      gateway.register(writeFileTool);
+
+      const askedTools: string[] = [];
+      const denyAll = new DefaultPermissionManager(async (tool) => {
+        askedTools.push(tool.name);
+        return 'deny';
+      }, 'ask');
+
+      const ctx: ToolContext = {
+        workspaceDir: workspace,
+        sessionId: 'sec-test',
+        signal: new AbortController().signal,
+        permissions: denyAll,
+        logger: console as unknown as ToolContext['logger'],
+      };
+
+      const pushRes = await gateway.execute('git_push', {}, ctx);
+      expect(pushRes.success).toBe(false);
+      expect(askedTools).not.toContain('git_push'); // denied by policy before asking
+
+      const commitRes = await gateway.execute('git_commit', { message: 'test' }, ctx);
+      expect(commitRes.success).toBe(false);
+      expect(askedTools).toContain('git_commit');
+
+      const customDenyRes = await gateway.execute(
+        'execute_command',
+        { command: 'echo custom-deny' },
+        ctx,
+      );
+      expect(customDenyRes.success).toBe(false);
+      expect(customDenyRes.error).toContain('Custom rule denial');
+    });
+
+    it('enforces execution mode (ask vs edit vs auto) in DefaultPermissionManager', async () => {
+      const { workspace } = makeTempWorkspace();
+      const policy = new PolicyEngine();
+      const gateway = new ToolGateway(policy);
+      gateway.register(writeFileTool);
+      gateway.register(executeCommandTool(policy));
+
+      const askedInAsk: string[] = [];
+      const askMgr = new DefaultPermissionManager(
+        async (tool) => {
+          askedInAsk.push(tool.name);
+          return 'deny';
+        },
+        'ask',
+        'ask',
+      );
+      const askCtx: ToolContext = {
+        workspaceDir: workspace,
+        sessionId: 'mode-ask',
+        signal: new AbortController().signal,
+        permissions: askMgr,
+        logger: console as unknown as ToolContext['logger'],
+      };
+      const askWrite = await gateway.execute('write_file', { path: 'a.txt', content: 'hi' }, askCtx);
+      expect(askWrite.success).toBe(false);
+      expect(askedInAsk).toContain('write_file');
+
+      const askedInEdit: string[] = [];
+      const editMgr = new DefaultPermissionManager(
+        async (tool) => {
+          askedInEdit.push(tool.name);
+          return 'deny';
+        },
+        'ask',
+        'edit',
+      );
+      const editCtx: ToolContext = { ...askCtx, sessionId: 'mode-edit', permissions: editMgr };
+      const editWrite = await gateway.execute('write_file', { path: 'a.txt', content: 'hi' }, editCtx);
+      expect(editWrite.success).toBe(true);
+      expect(askedInEdit).not.toContain('write_file');
+
+      const editCmd = await gateway.execute('execute_command', { command: 'echo hi' }, editCtx);
+      expect(editCmd.success).toBe(false);
+      expect(askedInEdit).toContain('execute_command');
+    });
   });
 
   describe('AgentRuntime budgets, streaming, and cancellation', () => {

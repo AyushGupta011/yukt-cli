@@ -25,3 +25,15 @@ export interface PermissionManager {
 }
 
 export type PermissionAction = 'allow' | 'allow_session' | 'deny' | 'block';
+
+export interface SafetyCheckResult {
+  allowed: boolean;
+  action: 'allow' | 'ask' | 'deny' | 'block';
+  reason?: string;
+}
+
+export interface ToolSafetyGuard {
+  validateCommand(command: string, workspace: string): SafetyCheckResult;
+  validatePath(filePath: string, workspace: string): SafetyCheckResult;
+  validateOutput(output: string): string;
+}

@@ -174,15 +174,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   await modelRegistry.refreshFromProviders(providerRegistry);
   const modelRouter = new ModelRouter(modelRegistry, providerRegistry);
 
-  // ─── 5. Tool Gateway ─────────────────────────────────────────────────────
-  const policyEngine = new PolicyEngine();
-  const toolGateway = new ToolGateway(policyEngine);
-  const defaultTools = createDefaultTools(policyEngine);
-  for (const tool of defaultTools) {
-    toolGateway.register(tool);
-  }
-
-  // ─── 6. Safety Layer ─────────────────────────────────────────────────────
+  // ─── 5. Safety Layer ─────────────────────────────────────────────────────
   const safetyLayer = new SafetyLayer(
     new InputSafetyFilter(),
     new OutputSafetyFilter(new SecretDetector()),
@@ -196,6 +188,14 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     })
   );
 
+  // ─── 6. Tool Gateway ─────────────────────────────────────────────────────
+  const policyEngine = new PolicyEngine();
+  const toolGateway = new ToolGateway(policyEngine, safetyLayer);
+  const defaultTools = createDefaultTools(policyEngine);
+  for (const tool of defaultTools) {
+    toolGateway.register(tool);
+  }
+
   // ─── 7. Event Bus ────────────────────────────────────────────────────────
   const eventBus = new EventBus();
 
@@ -208,9 +208,12 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   // ─── 10. Session ID ──────────────────────────────────────────────────────
   const sessionId = options.resume || randomUUID();
 
-  // ─── 11. Default permission manager (interactive) ────────────────────────
-  // This will be overridden per-task if a permission callback is provided
-  const permissionManager = new AutoPermissionManager();
+  // ─── 11. Default permission manager ──────────────────────────────────────
+  // Overridden per-task below; AutoPermissionManager is only used in explicit 'auto' mode.
+  const permissionManager: PermissionManager =
+    mode === 'auto'
+      ? new AutoPermissionManager()
+      : new DefaultPermissionManager(async () => 'deny', projectConfig.permissions.default, mode);
 
   // ─── 12. Agent context factory ───────────────────────────────────────────
   const createAgentContext = async (
@@ -229,10 +232,12 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       freeMode: options.free || false,
     });
 
-    // Per-task permission manager
-    const taskPermManager: PermissionManager = onPermissionRequest
-      ? new DefaultPermissionManager(onPermissionRequest, projectConfig.permissions.default)
-      : new AutoPermissionManager();
+    // Enforce --mode: AutoPermissionManager only for explicit 'auto' mode.
+    const askHandler = onPermissionRequest ?? (async () => 'deny' as const);
+    const taskPermManager: PermissionManager =
+      mode === 'auto'
+        ? new AutoPermissionManager()
+        : new DefaultPermissionManager(askHandler, projectConfig.permissions.default, mode);
 
     const contextBuilder = new ContextBuilder(projectConfig.context.maxTokens);
     const memory = new ContextMemory();

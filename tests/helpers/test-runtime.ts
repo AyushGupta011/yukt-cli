@@ -64,13 +64,6 @@ export function createTestRuntime(options: TestRuntimeOptions = {}): TestRuntime
     }
   }
 
-  const fakeModel = new FakeModel(options.fakeModel);
-  const policyEngine = new PolicyEngine();
-  const toolGateway = new ToolGateway(policyEngine);
-  for (const tool of createDefaultTools(policyEngine)) {
-    toolGateway.register(tool);
-  }
-
   const limits: LimitsConfig = {
     maxToolCalls: 100,
     maxAgentIterations: 3,
@@ -97,6 +90,13 @@ export function createTestRuntime(options: TestRuntimeOptions = {}): TestRuntime
     new PromptInjectionDetector(),
     budgetEnforcer,
   );
+
+  const fakeModel = new FakeModel(options.fakeModel);
+  const policyEngine = new PolicyEngine();
+  const toolGateway = new ToolGateway(policyEngine, safety);
+  for (const tool of createDefaultTools(policyEngine)) {
+    toolGateway.register(tool);
+  }
 
   const eventBus = new EventBus();
   const runtime = new AgentRuntime(toolGateway, eventBus);

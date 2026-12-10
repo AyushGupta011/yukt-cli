@@ -1,36 +1,43 @@
+import { ExecutionMode } from '@yukt/shared';
 import { PermissionManager, PermissionAction, Tool } from './types.js';
 
+const EDIT_MODE_AUTO_TOOLS = new Set(['edit_file', 'write_file']);
+
 /**
- * Permission manager that stores per-session grants and fires an async callback
- * to ask the user (via TUI) for any tools that require approval.
+ * Permission manager that stores per-session grants, enforces execution mode
+ * (`ask` vs `edit`), and invokes an async callback to ask the user.
  */
 export class DefaultPermissionManager implements PermissionManager {
   private sessionGrants: Set<string> = new Set();
   private permissionsDefault: 'ask' | 'allow' | 'deny';
+  private mode: ExecutionMode;
 
   constructor(
     private onAskUser: (tool: Tool, input: unknown, description: string) => Promise<PermissionAction>,
-    permissionsDefault: 'ask' | 'allow' | 'deny' = 'ask'
+    permissionsDefault: 'ask' | 'allow' | 'deny' = 'ask',
+    mode: ExecutionMode = 'ask',
   ) {
     this.permissionsDefault = permissionsDefault;
+    this.mode = mode;
   }
 
   async check(tool: Tool, input: unknown): Promise<PermissionAction> {
-    // If already granted for session, always allow
-    if (this.sessionGrants.has(tool.name)) {
-      return 'allow_session';
-    }
-
-    if (!tool.policy.requiresApproval) {
-      return 'allow';
-    }
-
-    if (this.permissionsDefault === 'allow') {
-      return 'allow';
-    }
-
     if (this.permissionsDefault === 'deny') {
       return 'deny';
+    }
+
+    if (this.mode === 'auto' || this.permissionsDefault === 'allow') {
+      return 'allow';
+    }
+
+    // In 'edit' mode, file edits/writes are auto-approved; commands and git_commit still ask.
+    if (this.mode === 'edit' && EDIT_MODE_AUTO_TOOLS.has(tool.name)) {
+      return 'allow';
+    }
+
+    // If already granted for session, allow
+    if (this.sessionGrants.has(tool.name)) {
+      return 'allow_session';
     }
 
     // Ask user
@@ -59,8 +66,8 @@ export class DefaultPermissionManager implements PermissionManager {
 }
 
 /**
- * Auto-allow permission manager for non-interactive / auto mode.
- * Never asks the user for permission — always allows.
+ * Auto-allow permission manager for explicit `--mode auto` mode.
+ * Never asks the user for permission — always allows tools that pass PolicyEngine.
  */
 export class AutoPermissionManager implements PermissionManager {
   async check(_tool: Tool, _input: unknown): Promise<PermissionAction> {

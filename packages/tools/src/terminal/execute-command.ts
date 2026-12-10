@@ -28,9 +28,9 @@ export const executeCommandTool = (policyEngine: PolicyEngine): Tool => ({
     const startTime = Date.now();
     const { command, cwd, timeout } = ExecuteCommandInput.parse(input);
     
-    const decision = policyEngine.evaluateCommand(command);
-    if (decision === 'block') {
-      return { success: false, output: '', error: 'Command blocked by policy.', durationMs: Date.now() - startTime };
+    const decision = policyEngine.evaluateCommand(command, context.workspaceDir);
+    if (decision === 'block' || decision === 'deny') {
+      return { success: false, output: '', error: `Command ${decision}ed by policy.`, durationMs: Date.now() - startTime };
     }
 
     try {
