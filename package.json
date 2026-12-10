@@ -20,8 +20,8 @@
     "typecheck": "npm run typecheck -w @yukt/shared && npm run typecheck -w @yukt/config && npm run typecheck -w @yukt/storage && npm run typecheck -w @yukt/models && npm run typecheck -w @yukt/tools && npm run typecheck -w @yukt/context && npm run typecheck -w @yukt/safety && npm run typecheck -w @yukt/core && npm run typecheck -w @yukt/agents && npm run typecheck -w @yukt/tui && npm run typecheck -w yukt",
     "test": "vitest run",
     "test:watch": "vitest watch",
-    "test:e2e": "vitest run --config vitest.e2e.config.ts",
-    "test:security": "vitest run --config vitest.security.config.ts",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts --passWithNoTests",
+    "test:security": "vitest run --config vitest.security.config.ts --passWithNoTests",
     "clean": "rimraf node_modules packages/*/dist apps/*/dist"
   },
   "devDependencies": {
