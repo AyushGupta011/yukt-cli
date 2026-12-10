@@ -12,4 +12,5 @@ export * from './providers/groq.js';
 export * from './providers/ollama.js';
 export * from './providers/nvidia.js';
 export * from './providers/openai-compatible.js';
+export * from './providers/fake.js';
 export * from './providers/mock.js';

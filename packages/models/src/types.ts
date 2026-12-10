@@ -40,10 +40,17 @@ export interface GenerateResponse {
 
 export type StreamEventType = 'content' | 'tool_call_start' | 'tool_call_delta' | 'tool_call_end' | 'usage' | 'done' | 'error';
 
+export interface StreamEventToolCall {
+  id?: string;
+  index?: number;
+  name?: string;
+  arguments?: Record<string, unknown> | string;
+}
+
 export interface StreamEvent {
   type: StreamEventType;
   content?: string;
-  toolCall?: Partial<ToolCall>;
+  toolCall?: StreamEventToolCall;
   usage?: TokenUsage;
   error?: string;
 }
