@@ -32,6 +32,7 @@ export type ExecutionMode = 'ask' | 'edit' | 'auto';
 export type MessageRole = 'system' | 'user' | 'assistant' | 'tool';
 export interface Message { role: MessageRole; content: string; toolCallId?: string; toolCalls?: ToolCall[]; }
 export interface ToolCall { id: string; name: string; arguments: Record<string, unknown>; }
+export interface TodoItem { id: string; content: string; status: 'pending' | 'in_progress' | 'completed' | 'cancelled'; }
 
 export type YuktEvent = 
   | { type: 'session.started'; sessionId: string; timestamp: Date }
@@ -51,6 +52,8 @@ export type YuktEvent =
   | { type: 'tool.failed'; sessionId: string; toolName: string; toolCallId?: string; error: string; timestamp: Date }
   | { type: 'policy.decision'; sessionId: string; toolName: string; decision: 'allow' | 'ask' | 'deny' | 'block'; reason?: string; timestamp: Date }
   | { type: 'budget.event'; sessionId: string; limitName?: string; exceeded: boolean; message: string; costUsd?: number; tokensUsed?: number; timestamp: Date }
+  | { type: 'security.injection_detected'; sessionId: string; toolName: string; source: string; patterns: string[]; timestamp: Date }
+  | { type: 'todo.updated'; sessionId: string; todos: TodoItem[]; timestamp: Date }
   | { type: 'permission.requested'; sessionId: string; toolName: string; action: string; timestamp: Date }
   | { type: 'permission.granted'; sessionId: string; toolName: string; timestamp: Date }
   | { type: 'permission.denied'; sessionId: string; toolName: string; timestamp: Date }

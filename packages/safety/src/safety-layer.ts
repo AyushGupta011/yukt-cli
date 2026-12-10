@@ -2,7 +2,11 @@ import { InputSafetyFilter } from './input-safety.js';
 import { OutputSafetyFilter } from './output-safety.js';
 import { CommandClassifier } from './command-classifier.js';
 import { WorkspaceGuard } from './workspace-guard.js';
-import { PromptInjectionDetector } from './prompt-injection.js';
+import {
+  ContentSource,
+  InjectionDetectionResult,
+  PromptInjectionDetector,
+} from './prompt-injection.js';
 import { BudgetEnforcer, TokenUsage } from './budget-enforcer.js';
 
 export interface SafetyResult {
@@ -36,6 +40,10 @@ export class SafetyLayer {
   
   validateOutput(output: string): string {
     return this.outputFilter.filter(output);
+  }
+
+  inspectUntrustedContent(text: string, source: ContentSource): InjectionDetectionResult {
+    return this.promptInjection.detect(text, source);
   }
   
   validateCommand(command: string, _workspace: string): SafetyResult {
