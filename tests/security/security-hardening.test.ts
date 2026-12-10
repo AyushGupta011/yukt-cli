@@ -319,18 +319,24 @@ describe('Phase 1B security and core-loop hardening', () => {
 
       // B.2: separators, subshells, wrappers, env prefixes, and redirections
       expect(policy.evaluateCommand('ls; rm -rf ~', workspace)).toBe('block');
+      expect(policy.evaluateCommand('ls; rm x', workspace)).toBe('ask');
+      expect(splitCommandSegments('ls; rm x').segments).toEqual(['ls', 'rm x']);
       expect(policy.evaluateCommand('ls && del x', workspace)).toBe('ask');
       expect(policy.evaluateCommand('ls || rm x', workspace)).toBe('ask');
       expect(policy.evaluateCommand('ls | sh', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('$(rm x)', workspace)).toBe('ask');
       expect(policy.evaluateCommand('echo $(rm x)', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('`rm x`', workspace)).toBe('ask');
       expect(policy.evaluateCommand('echo `rm x`', workspace)).toBe('ask');
       expect(policy.evaluateCommand('ls\nrm x', workspace)).toBe('ask');
       expect(policy.evaluateCommand('ls & del x', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('ls & rm x', workspace)).toBe('ask');
       expect(policy.evaluateCommand('cmd /c dir', workspace)).toBe('ask');
       expect(policy.evaluateCommand('cmd.exe /c type .env', workspace)).toBe('deny');
       expect(policy.evaluateCommand('powershell -c "ls"', workspace)).toBe('ask');
       expect(policy.evaluateCommand('powershell -Command "Get-Content .env"', workspace)).toBe('deny');
       expect(policy.evaluateCommand('bash -c "ls"', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('bash -c "rm -rf ~"', workspace)).toBe('block');
       expect(policy.evaluateCommand('sh -c "cat .env"', workspace)).toBe('deny');
       expect(policy.evaluateCommand('env FOO=1 rm x', workspace)).toBe('ask');
       expect(policy.evaluateCommand('env FOO=1 ls', workspace)).toBe('ask');
