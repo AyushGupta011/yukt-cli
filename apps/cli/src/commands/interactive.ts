@@ -24,8 +24,9 @@ export async function startInteractive(options: InteractiveOptions) {
   let appContext: AppContext;
   try {
     appContext = await bootstrap({ ...options, directory: dir });
-  } catch (err: any) {
-    console.error(`[yukt] Failed to initialize: ${err.message}`);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[yukt] Failed to initialize: ${msg}`);
     if (options.debug) console.error(err);
     process.exit(1);
   }
@@ -139,10 +140,11 @@ export async function startInteractive(options: InteractiveOptions) {
             content: safetyLayer.validateOutput(result.output),
           });
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Unknown error';
         controller.setProcessing(false);
         controller.setStreaming(false);
-        controller.setError(safetyLayer.validateOutput(err.message || 'Unknown error'));
+        controller.setError(safetyLayer.validateOutput(msg));
       } finally {
         if (activeAbortController === abortController) {
           activeAbortController = null;

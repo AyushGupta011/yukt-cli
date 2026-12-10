@@ -11,6 +11,12 @@ export interface UsageRecord {
   createdAt: Date;
 }
 
+interface AggregatedUsageRow {
+  in_t: number | null;
+  out_t: number | null;
+  lat: number | null;
+}
+
 export class UsageRepository {
   constructor(private db: Database) {}
 
@@ -32,12 +38,12 @@ export class UsageRepository {
       FROM model_usage
       WHERE session_id = ?
     `);
-    const result = stmt.get(sessionId) as any;
+    const result = stmt.get(sessionId) as AggregatedUsageRow | undefined;
 
     return {
-      inputTokens: result.in_t || 0,
-      outputTokens: result.out_t || 0,
-      totalLatency: result.lat || 0,
+      inputTokens: result?.in_t || 0,
+      outputTokens: result?.out_t || 0,
+      totalLatency: result?.lat || 0,
     };
   }
 }

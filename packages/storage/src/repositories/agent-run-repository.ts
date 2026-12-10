@@ -14,6 +14,20 @@ export interface AgentRunRecord {
   createdAt: Date;
 }
 
+interface AgentRunRow {
+  id: string;
+  session_id: string;
+  agent_id: string;
+  agent_name: string;
+  status: string;
+  input: string;
+  output: string | null;
+  tokens_input: number | null;
+  tokens_output: number | null;
+  duration_ms: number | null;
+  created_at: string;
+}
+
 export class AgentRunRepository {
   constructor(private db: Database) {}
 
@@ -35,7 +49,7 @@ export class AgentRunRepository {
 
   update(id: string, updates: Partial<Omit<AgentRunRecord, 'id' | 'sessionId' | 'createdAt'>>): void {
     const setClauses: string[] = [];
-    const values: any = { id };
+    const values: Record<string, unknown> = { id };
 
     if (updates.status !== undefined) { setClauses.push('status = @status'); values.status = updates.status; }
     if (updates.output !== undefined) { setClauses.push('output = @output'); values.output = updates.output; }
@@ -51,19 +65,19 @@ export class AgentRunRepository {
 
   findBySessionId(sessionId: string): AgentRunRecord[] {
     const stmt = this.db.getDb().prepare('SELECT * FROM agent_runs WHERE session_id = ? ORDER BY created_at ASC');
-    const rows = stmt.all(sessionId) as any[];
+    const rows = stmt.all(sessionId) as AgentRunRow[];
 
-    return rows.map(row => ({
+    return rows.map((row) => ({
       id: row.id,
       sessionId: row.session_id,
       agentId: row.agent_id,
       agentName: row.agent_name,
       status: row.status,
       input: row.input,
-      output: row.output,
-      tokensInput: row.tokens_input,
-      tokensOutput: row.tokens_output,
-      durationMs: row.duration_ms,
+      output: row.output ?? undefined,
+      tokensInput: row.tokens_input ?? undefined,
+      tokensOutput: row.tokens_output ?? undefined,
+      durationMs: row.duration_ms ?? undefined,
       createdAt: new Date(row.created_at),
     }));
   }

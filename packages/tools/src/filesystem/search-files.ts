@@ -57,8 +57,9 @@ export const searchFilesTool: Tool = {
 
       const results = safeFiles.slice(0, maxResults);
       return { success: true, output: JSON.stringify(results), durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: `Failed to search files: ${err.message}`, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, output: '', error: `Failed to search files: ${msg}`, durationMs: Date.now() - startTime };
     }
   }
 };

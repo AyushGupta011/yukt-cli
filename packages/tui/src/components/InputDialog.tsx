@@ -29,12 +29,11 @@ export const InputDialog: React.FC<InputDialogProps> = ({ title, placeholder, on
           <Text color={theme.colors.textDim}>&gt;</Text>
         </Box>
         <Box flexGrow={1}>
-          {/* @ts-ignore */}
-          <TextInput 
-            value={value} 
-            onChange={setValue} 
-            onSubmit={() => onSubmit(value)} 
-            placeholder={placeholder} 
+          <TextInput
+            value={value}
+            onChange={setValue}
+            onSubmit={() => onSubmit(value)}
+            placeholder={placeholder}
           />
         </Box>
       </Box>

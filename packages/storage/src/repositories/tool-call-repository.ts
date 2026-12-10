@@ -12,6 +12,18 @@ export interface ToolCallRecord {
   createdAt: Date;
 }
 
+interface ToolCallRow {
+  id: string;
+  session_id: string;
+  agent_run_id: string | null;
+  tool_name: string;
+  input: string;
+  output: string | null;
+  success: number;
+  duration_ms: number;
+  created_at: string;
+}
+
 export class ToolCallRepository {
   constructor(private db: Database) {}
 
@@ -32,15 +44,15 @@ export class ToolCallRepository {
 
   findBySessionId(sessionId: string): ToolCallRecord[] {
     const stmt = this.db.getDb().prepare('SELECT * FROM tool_calls WHERE session_id = ? ORDER BY created_at ASC');
-    const rows = stmt.all(sessionId) as any[];
+    const rows = stmt.all(sessionId) as ToolCallRow[];
 
-    return rows.map(row => ({
+    return rows.map((row) => ({
       id: row.id,
       sessionId: row.session_id,
       agentRunId: row.agent_run_id || undefined,
       toolName: row.tool_name,
       input: row.input,
-      output: row.output,
+      output: row.output ?? undefined,
       success: row.success === 1,
       durationMs: row.duration_ms,
       createdAt: new Date(row.created_at),

@@ -9,6 +9,15 @@ export interface PermissionRecord {
   createdAt: Date;
 }
 
+interface PermissionRow {
+  id: string;
+  session_id: string | null;
+  tool_name: string;
+  action: string;
+  scope: string;
+  created_at: string;
+}
+
 export class PermissionRepository {
   constructor(private db: Database) {}
 
@@ -28,17 +37,17 @@ export class PermissionRepository {
   findByTool(toolName: string, sessionId?: string): PermissionRecord[] {
     if (sessionId) {
       const stmt = this.db.getDb().prepare('SELECT * FROM permissions WHERE tool_name = ? AND (session_id = ? OR session_id IS NULL) ORDER BY created_at DESC');
-      const rows = stmt.all(toolName, sessionId) as any[];
+      const rows = stmt.all(toolName, sessionId) as PermissionRow[];
       return this.mapRows(rows);
     } else {
       const stmt = this.db.getDb().prepare('SELECT * FROM permissions WHERE tool_name = ? AND session_id IS NULL ORDER BY created_at DESC');
-      const rows = stmt.all(toolName) as any[];
+      const rows = stmt.all(toolName) as PermissionRow[];
       return this.mapRows(rows);
     }
   }
 
-  private mapRows(rows: any[]): PermissionRecord[] {
-    return rows.map(row => ({
+  private mapRows(rows: PermissionRow[]): PermissionRecord[] {
+    return rows.map((row) => ({
       id: row.id,
       sessionId: row.session_id || undefined,
       toolName: row.tool_name,

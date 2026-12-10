@@ -1,3 +1,4 @@
+import { ModelInfo } from '@yukt/shared';
 import { BaseOpenAICompatibleProvider } from './base-openai-compatible.js';
 import { ModelCapabilities } from '../types.js';
 
@@ -37,20 +38,28 @@ export class GroqProvider extends BaseOpenAICompatibleProvider {
     return !GroqProvider.NON_CHAT_PATTERNS.some(pattern => lower.includes(pattern));
   }
 
-  async listModels(): Promise<any[]> {
+  async listModels(): Promise<ModelInfo[]> {
     const res = await this.fetchWithRetry(`${this.baseUrl}/models`, {
       headers: this.getHeaders()
     });
-    const data = await res.json() as any;
-    return data.data
-      .filter((m: any) => this.isChatModel(m.id))
-      .map((m: any) => ({
-        id: m.id,
-        name: m.id,
-        provider: this.id,
-        ...this.getCapabilities(m.id),
-        costTier: 'free'
-      }));
+    const data = (await res.json()) as { data?: Array<{ id: string }> };
+    const entries = Array.isArray(data.data) ? data.data : [];
+    return entries
+      .filter((m) => this.isChatModel(m.id))
+      .map((m) => {
+        const caps = this.getCapabilities(m.id);
+        return {
+          id: m.id,
+          name: m.id,
+          provider: this.id,
+          contextWindow: caps.maxContextWindow,
+          supportsTools: caps.supportsTools,
+          supportsStreaming: caps.supportsStreaming,
+          supportsVision: caps.supportsVision,
+          supportsReasoning: caps.supportsReasoning,
+          costTier: 'free',
+        };
+      });
   }
 
   getCapabilities(model: string): ModelCapabilities {

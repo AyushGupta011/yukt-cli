@@ -51,8 +51,9 @@ export const listDirectoryTool: Tool = {
       
       await walk(safePath, 1);
       return { success: true, output: JSON.stringify(results), durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: `Failed to list directory: ${err.message}`, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, output: '', error: `Failed to list directory: ${msg}`, durationMs: Date.now() - startTime };
     }
   }
 };

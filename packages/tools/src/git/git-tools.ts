@@ -38,8 +38,8 @@ export const gitStatusTool: Tool = {
     try {
       const data = await runGit(['status'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -62,8 +62,8 @@ export const gitDiffTool: Tool = {
     try {
       const data = await runGit(['diff'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -86,8 +86,8 @@ export const gitLogTool: Tool = {
     try {
       const data = await runGit(['log', '-n', '20'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -110,8 +110,8 @@ export const gitBranchTool: Tool = {
     try {
       const data = await runGit(['branch', '-a'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -139,8 +139,8 @@ export const gitCommitTool: Tool = {
     try {
       const data = await runGit(['commit', '-m', message], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -163,8 +163,8 @@ export const gitPushTool: Tool = {
     try {
       const data = await runGit(['push'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };

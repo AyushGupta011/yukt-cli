@@ -39,8 +39,9 @@ export const readFileTool: Tool = {
       }
       
       return { success: true, output: content, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: `Failed to read file: ${err.message}`, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, output: '', error: `Failed to read file: ${msg}`, durationMs: Date.now() - startTime };
     }
   }
 };

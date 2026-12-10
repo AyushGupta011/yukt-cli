@@ -1,5 +1,13 @@
 import { Database } from '../database.js';
-import { Message } from '@yukt/shared';
+import { Message, MessageRole, ToolCall } from '@yukt/shared';
+
+interface MessageRow {
+  id: string;
+  role: string;
+  content: string;
+  tool_call_id: string | null;
+  tool_calls: string | null;
+}
 
 export class MessageRepository {
   constructor(private db: Database) {}
@@ -23,14 +31,14 @@ export class MessageRepository {
 
   findBySessionId(sessionId: string): (Message & { id: string })[] {
     const stmt = this.db.getDb().prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC');
-    const rows = stmt.all(sessionId) as any[];
+    const rows = stmt.all(sessionId) as MessageRow[];
 
-    return rows.map(row => ({
+    return rows.map((row) => ({
       id: row.id,
-      role: row.role as any,
+      role: row.role as MessageRole,
       content: row.content,
       toolCallId: row.tool_call_id || undefined,
-      toolCalls: row.tool_calls ? JSON.parse(row.tool_calls) : undefined,
+      toolCalls: row.tool_calls ? (JSON.parse(row.tool_calls) as ToolCall[]) : undefined,
     }));
   }
 

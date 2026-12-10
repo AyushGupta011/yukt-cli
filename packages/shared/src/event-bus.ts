@@ -1,16 +1,22 @@
 import { YuktEvent } from './types.js';
 
-export class EventBus {
-  private listeners: Map<string, Set<Function>> = new Map();
+type AnyEventListener = (event: never) => void;
 
-  on<T extends YuktEvent['type']>(type: T, listener: (event: Extract<YuktEvent, { type: T }>) => void): () => void {
+export class EventBus {
+  private listeners: Map<string, Set<AnyEventListener>> = new Map();
+
+  on<T extends YuktEvent['type']>(
+    type: T,
+    listener: (event: Extract<YuktEvent, { type: T }>) => void,
+  ): () => void {
     if (!this.listeners.has(type)) {
       this.listeners.set(type, new Set());
     }
     const typeListeners = this.listeners.get(type)!;
-    typeListeners.add(listener);
+    const wrapped = listener as AnyEventListener;
+    typeListeners.add(wrapped);
     return () => {
-      typeListeners.delete(listener);
+      typeListeners.delete(wrapped);
     };
   }
 
@@ -19,7 +25,7 @@ export class EventBus {
     if (typeListeners) {
       for (const listener of typeListeners) {
         try {
-          listener(event);
+          (listener as (e: YuktEvent) => void)(event);
         } catch (err) {
           console.error(`Error in event listener for ${event.type}:`, err);
         }

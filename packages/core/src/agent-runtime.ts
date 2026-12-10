@@ -155,14 +155,16 @@ export class AgentRuntime {
           return result;
         }
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const errObj = error instanceof Error ? error : undefined;
+      const errMsg = errObj?.message || String(error || 'Unknown error');
       const isCancelled =
         context.signal.aborted ||
         error instanceof CancellationError ||
-        error?.name === 'CancellationError' ||
-        error?.name === 'AbortError';
-      const isBudget = error instanceof BudgetExceededError || error?.name === 'BudgetExceededError';
-      const safeError = context.safety.validateOutput(error.message || 'Unknown error');
+        errObj?.name === 'CancellationError' ||
+        errObj?.name === 'AbortError';
+      const isBudget = error instanceof BudgetExceededError || errObj?.name === 'BudgetExceededError';
+      const safeError = context.safety.validateOutput(errMsg);
       const result: AgentResult = {
         agentId: agent.id,
         status: isCancelled ? 'cancelled' : isBudget ? 'budget_exceeded' : 'failed',
@@ -356,16 +358,19 @@ export class AgentRuntime {
     };
   }
 
-  private async executeToolCalls(toolCalls: any[], context: AgentContext): Promise<Message[]> {
+  private async executeToolCalls(toolCalls: ToolCall[], context: AgentContext): Promise<Message[]> {
     const results: Message[] = [];
 
     for (let idx = 0; idx < toolCalls.length; idx++) {
       const call = toolCalls[idx];
+      if (!call) continue;
       if (context.signal.aborted) {
         for (let j = idx; j < toolCalls.length; j++) {
+          const pending = toolCalls[j];
+          if (!pending) continue;
           results.push({
             role: 'tool',
-            toolCallId: toolCalls[j].id,
+            toolCallId: pending.id,
             content: 'Tool execution aborted by user.',
           });
         }
@@ -376,9 +381,11 @@ export class AgentRuntime {
       const toolBudget = context.safety.checkBudget();
       if (!toolBudget.allowed) {
         for (let j = idx; j < toolCalls.length; j++) {
+          const pending = toolCalls[j];
+          if (!pending) continue;
           results.push({
             role: 'tool',
-            toolCallId: toolCalls[j].id,
+            toolCallId: pending.id,
             content: `Tool execution skipped: ${toolBudget.reason || 'Budget exceeded'}`,
           });
         }
@@ -392,7 +399,7 @@ export class AgentRuntime {
       }
 
       const toolName = call.name;
-      const toolArgs = call.arguments || call.args || {};
+      const toolArgs = call.arguments || {};
 
       // Emit tool.requested
       this.eventBus.emit({
@@ -426,7 +433,7 @@ export class AgentRuntime {
           workspaceDir: context.workspace,
           signal: context.signal,
           permissions: context.permissions,
-          logger: context.logger as any
+          logger: context.logger as unknown as import('@yukt/tools').ToolContext['logger'],
         });
 
         const safeOutput = result.output ? context.safety.validateOutput(result.output) : '';
@@ -442,7 +449,11 @@ export class AgentRuntime {
 
         // Track file changes in task state
         if (['write_file', 'edit_file', 'create_file'].includes(toolName)) {
-          const filePath = (toolArgs as any).path || (toolArgs as any).file_path;
+          const argsRecord = toolArgs as Record<string, unknown>;
+          const filePath =
+            (typeof argsRecord.path === 'string' && argsRecord.path) ||
+            (typeof argsRecord.file_path === 'string' && argsRecord.file_path) ||
+            undefined;
           if (filePath && !context.taskState.filesChanged.includes(filePath)) {
             context.taskState.filesChanged.push(filePath);
             context.memory.addFileModified(filePath);
@@ -476,19 +487,20 @@ export class AgentRuntime {
           content: resultContent
         });
 
-      } catch (error: any) {
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : String(error);
         this.eventBus.emit({
           type: 'tool.failed',
           sessionId: context.sessionId,
           toolName,
-          error: error.message,
+          error: msg,
           timestamp: new Date()
         });
 
         results.push({
           role: 'tool',
           toolCallId: call.id,
-          content: `Error: ${error.message}`
+          content: `Error: ${msg}`
         });
       }
     }

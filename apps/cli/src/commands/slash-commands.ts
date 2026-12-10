@@ -131,8 +131,9 @@ export const COMMANDS: Record<string, SlashCommand> = {
         const { execSync } = await import('child_process');
         const output = execSync(`git ${args}`, { cwd: context.directory, encoding: 'utf8' });
         return output || '(no output)';
-      } catch (err: any) {
-        return `Git error: ${err.stderr || err.message}`;
+      } catch (err: unknown) {
+        const execErr = err as { stderr?: string; message?: string };
+        return `Git error: ${execErr.stderr || execErr.message || String(err)}`;
       }
     }
   },
@@ -142,13 +143,18 @@ export const COMMANDS: Record<string, SlashCommand> = {
     handler: async (_args, context) => {
       try {
         const { execSync } = await import('child_process');
-        const pkgJson = JSON.parse(require('fs').readFileSync(`${context.directory}/package.json`, 'utf8'));
+        const fs = await import('fs/promises');
+        const path = await import('path');
+        const pkgJson = JSON.parse(
+          await fs.readFile(path.join(context.directory, 'package.json'), 'utf8'),
+        ) as { scripts?: { test?: string } };
         const testCmd = pkgJson.scripts?.test;
         if (!testCmd) return 'No test script found in package.json.';
         const output = execSync(testCmd, { cwd: context.directory, encoding: 'utf8', timeout: 60000 });
         return output;
-      } catch (err: any) {
-        return `Tests failed:\n${err.stderr || err.stdout || err.message}`;
+      } catch (err: unknown) {
+        const execErr = err as { stderr?: string; stdout?: string; message?: string };
+        return `Tests failed:\n${execErr.stderr || execErr.stdout || execErr.message || String(err)}`;
       }
     }
   },
@@ -173,8 +179,9 @@ export const COMMANDS: Record<string, SlashCommand> = {
         const { execSync } = await import('child_process');
         execSync('git reset --soft HEAD~1', { cwd: context.directory });
         return 'Undid last commit. Changes are staged and preserved.';
-      } catch (err: any) {
-        return `Undo failed: ${err.message}`;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return `Undo failed: ${msg}`;
       }
     }
   },
@@ -218,8 +225,9 @@ export async function handleCommand(input: string, context: AppContext): Promise
   if (command) {
     try {
       return await command.handler(args, context);
-    } catch (err: any) {
-      return `Error executing ${cmd}: ${err.message}`;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return `Error executing ${cmd}: ${msg}`;
     }
   } else {
     return `Unknown command: ${cmd}. Type /help for a list of commands.`;

@@ -28,7 +28,7 @@ export class GitIgnoreFilter {
       this.patterns.push('**/.git/**', '**/node_modules/**');
 
       this.matcher = picomatch(this.patterns, { dot: true });
-    } catch (error) {
+    } catch (_error) {
       // If .gitignore doesn't exist, just use defaults
       this.patterns = ['**/.git/**', '**/node_modules/**'];
       this.matcher = picomatch(this.patterns, { dot: true });

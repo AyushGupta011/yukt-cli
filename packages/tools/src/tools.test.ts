@@ -22,7 +22,7 @@ function makeContext(overrides: Partial<ToolContext> = {}): ToolContext {
     workspaceDir: '/workspace',
     signal: new AbortController().signal,
     permissions: new AutoPermissionManager(),
-    logger: console as any,
+    logger: console as unknown as ToolContext['logger'],
     ...overrides,
   };
 }

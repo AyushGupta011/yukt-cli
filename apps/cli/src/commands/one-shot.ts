@@ -18,8 +18,9 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
   let appContext;
   try {
     appContext = await bootstrap({ ...options, directory: dir });
-  } catch (err: any) {
-    console.error(`[yukt] Failed to initialize: ${err.message}`);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[yukt] Failed to initialize: ${msg}`);
     if (options.debug) console.error(err);
     process.exit(1);
   }
@@ -78,8 +79,9 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
   let agentContext;
   try {
     agentContext = await createAgentContext(prompt, controller.signal, onStream, onPermissionRequest);
-  } catch (err: any) {
-    console.error(`[yukt] Failed to create agent context: ${err.message}`);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[yukt] Failed to create agent context: ${msg}`);
     process.exit(1);
   }
 
@@ -103,12 +105,14 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
     }
 
     process.exit(0);
-  } catch (err: any) {
-    if (err.name === 'CancellationError' || controller.signal.aborted) {
+  } catch (err: unknown) {
+    const isCancel = (err instanceof Error && err.name === 'CancellationError') || controller.signal.aborted;
+    if (isCancel) {
       console.log('\n[yukt] Interrupted.');
       process.exit(130);
     }
-    console.error(`\n[yukt] Unexpected error: ${err.message}`);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`\n[yukt] Unexpected error: ${msg}`);
     if (options.debug) console.error(err);
     process.exit(1);
   }

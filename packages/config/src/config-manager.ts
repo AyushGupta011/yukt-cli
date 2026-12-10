@@ -97,7 +97,7 @@ export class ConfigManager {
           permissions: { ...this.config.permissions, ...projectConfig.permissions },
           mcp: { ...this.config.mcp, ...projectConfig.mcp }
         };
-      } catch (err) {
+      } catch (_err) {
         return this.config;
       }
     }

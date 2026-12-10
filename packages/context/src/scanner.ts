@@ -67,7 +67,7 @@ export class RepositoryScanner {
             isConfig: this.isConfigFile(entry.name),
             lastModified: stats.mtime
           });
-        } catch (e) {
+        } catch (_e) {
           // Skip unreadable files
         }
       }
