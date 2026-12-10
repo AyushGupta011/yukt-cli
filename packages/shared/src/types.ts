@@ -39,4 +39,14 @@ export type YuktEvent =
   | { type: 'permission.granted'; sessionId: string; toolName: string; timestamp: Date }
   | { type: 'permission.denied'; sessionId: string; toolName: string; timestamp: Date }
   | { type: 'checkpoint.created'; sessionId: string; checkpointId: string; timestamp: Date }
-  | { type: 'checkpoint.restored'; sessionId: string; checkpointId: string; timestamp: Date };
+  | { type: 'checkpoint.restored'; sessionId: string; checkpointId: string; timestamp: Date }
+  | {
+      type: 'context.updated';
+      sessionId: string;
+      systemTokens: number;
+      historyTokens: number;
+      totalTokens: number;
+      maxTokens: number;
+      compacted?: boolean;
+      timestamp: Date;
+    };

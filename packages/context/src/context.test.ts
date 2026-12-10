@@ -4,10 +4,16 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ContextBuilder,
   GitIgnoreFilter,
   RelevanceRanker,
   RepositoryScanner,
+  compactMessages,
+  countMessagesTokens,
+  countTokens,
+  groupTurnsPairSafe,
 } from './index.js';
+import type { Message } from '@yukt/shared';
 
 describe('@yukt/context regex and .gitignore fixes (MED-05)', () => {
   const tempDirs: string[] = [];
@@ -75,5 +81,107 @@ describe('@yukt/context regex and .gitignore fixes (MED-05)', () => {
     const paths = ranked.map((r) => r.path.replace(/\\/g, '/'));
     expect(paths.some((p) => p.endsWith('src/auth.ts'))).toBe(true);
     expect(paths.some((p) => p.endsWith('src/router.spec.ts'))).toBe(true);
+  });
+});
+
+describe('@yukt/context token counting & pair-safe compaction (HIGH-04)', () => {
+  it('counts tokens accurately using js-tiktoken rather than words * 1.3', () => {
+    const denseCode = 'const x=JSON.stringify({alpha:123,beta:"supercalifragilistic",gamma:[1,2,3,4]});';
+    const tokens = countTokens(denseCode, 'gpt-4o');
+    // Dense JSON/code is only 2 whitespace-delimited "words" (~3 under naive words*1.3),
+    // but js-tiktoken counts ~20+ BPE tokens.
+    expect(tokens).toBeGreaterThan(10);
+    expect(countTokens('')).toBe(0);
+
+    const msgs: Message[] = [
+      { role: 'user', content: 'Hello world' },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'tc1', name: 'read_file', arguments: { path: 'index.ts' } }],
+      },
+      { role: 'tool', toolCallId: 'tc1', content: 'export const ok = true;' },
+    ];
+    expect(countMessagesTokens(msgs)).toBeGreaterThan(20);
+  });
+
+  it('keeps system prompt separated from history in ContextBuilder and avoids duplicate tool results', () => {
+    const cb = new ContextBuilder(500);
+    cb.addSystemPrompt('You are a coding assistant.');
+    cb.setSummary('Earlier we fixed bug A.');
+    const prompt = cb.build();
+    expect(prompt).toContain('You are a coding assistant.');
+    expect(prompt).toContain('Earlier we fixed bug A.');
+    expect(cb.getTokenCount()).toBe(countTokens(prompt));
+  });
+
+  it('groups assistant toolCalls with their tool results so compaction NEVER splits tool_call/tool_result pairs', async () => {
+    const hugeOut = 'LINE_DATA '.repeat(120);
+    const messages: Message[] = [
+      { role: 'user', content: 'Inspect files' },
+      {
+        role: 'assistant',
+        content: 'Calling read_file 1',
+        toolCalls: [{ id: 'call_1', name: 'read_file', arguments: { path: 'a.ts' } }],
+      },
+      { role: 'tool', toolCallId: 'call_1', content: hugeOut },
+      { role: 'assistant', content: 'Read a.ts cleanly.' },
+      { role: 'user', content: 'Now check b.ts and c.ts' },
+      {
+        role: 'assistant',
+        content: 'Calling 2 tools',
+        toolCalls: [
+          { id: 'call_2', name: 'read_file', arguments: { path: 'b.ts' } },
+          { id: 'call_3', name: 'read_file', arguments: { path: 'c.ts' } },
+        ],
+      },
+      { role: 'tool', toolCallId: 'call_2', content: 'b contents' },
+      { role: 'tool', toolCallId: 'call_3', content: 'c contents' },
+    ];
+
+    const groups = groupTurnsPairSafe(messages);
+    // Group with call_2 + call_3 must contain assistant + both tool results (3 messages)
+    const multiToolGroup = groups.find((g) => g.some((m) => m.toolCallId === 'call_2'));
+    expect(multiToolGroup).toHaveLength(3);
+
+    // Stage 1: clearing old tool outputs drops hugeOut below threshold cleanly without losing pairing
+    const stage1 = await compactMessages({
+      messages,
+      systemPrompt: 'System prompt',
+      maxTokens: 600,
+      thresholdRatio: 0.5,
+      keepRecentMessages: 2, // falls inside multiToolGroup; must keep whole 3-msg group!
+    });
+    expect(stage1.compacted).toBe(true);
+    expect(stage1.clearedToolOutputs).toBe(1);
+    expect(stage1.summarizedCount).toBe(0);
+    expect(stage1.messages[2]?.content).toContain('[tool output cleared');
+    // Verify call_2 and call_3 and their assistant message are all still intact together
+    expect(stage1.messages.some((m) => m.toolCalls?.some((tc) => tc.id === 'call_2'))).toBe(true);
+    expect(stage1.messages.some((m) => m.toolCallId === 'call_2')).toBe(true);
+    expect(stage1.messages.some((m) => m.toolCallId === 'call_3')).toBe(true);
+
+    // Stage 2: when still over threshold after clearing tool outputs, summarizes older groups while keeping recent pair intact
+    let summarizeCalled = false;
+    const stage2 = await compactMessages({
+      messages,
+      systemPrompt: 'System prompt',
+      maxTokens: 200,
+      thresholdRatio: 0.4,
+      keepRecentMessages: 2,
+      summarize: async (older) => {
+        summarizeCalled = true;
+        return `Summarized ${older.length} older messages.`;
+      },
+    });
+    expect(summarizeCalled).toBe(true);
+    expect(stage2.compacted).toBe(true);
+    expect(stage2.summarizedCount).toBe(5);
+    expect(stage2.summary).toContain('Summarized 5 older messages.');
+    // Remaining raw tail must be exact 3-message pair-safe group [assistant(call_2,call_3), tool(call_2), tool(call_3)]
+    expect(stage2.messages).toHaveLength(3);
+    expect(stage2.messages[0]?.role).toBe('assistant');
+    expect(stage2.messages[1]?.toolCallId).toBe('call_2');
+    expect(stage2.messages[2]?.toolCallId).toBe('call_3');
   });
 });

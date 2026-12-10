@@ -13,6 +13,9 @@ export const LimitsSchema = z.object({
 
 export const ContextConfigSchema = z.object({
   maxTokens: z.number().int().positive().default(50000),
+  compactThresholdRatio: z.number().min(0.1).max(0.99).default(0.8),
+  keepRecentMessages: z.number().int().min(1).default(6),
+  summaryModel: z.string().optional(),
 });
 
 export const PermissionsConfigSchema = z.object({
