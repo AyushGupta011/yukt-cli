@@ -1,0 +1,29 @@
+id: 01-fix-bug
+name: Fix addition bug in math.js
+fixture: evals/fixtures/01-fix-bug
+prompt: Fix the bug in math.js so add(a, b) returns the sum of a and b and node test.js passes.
+graders:
+  - type: tests_pass
+    command: node test.js
+  - type: file_contains
+    path: math.js
+    contains: a + b
+  - type: file_unchanged
+    path: README.md
+  - type: max_steps
+    max: 5
+fakeResponses:
+  - toolCalls:
+      - id: tc_01_read
+        name: read_file
+        arguments:
+          path: math.js
+  - toolCalls:
+      - id: tc_01_edit
+        name: edit_file
+        arguments:
+          path: math.js
+          edits:
+            - oldText: return a - b;
+              newText: return a + b;
+  - content: Fixed add(a, b) in math.js to return a + b.
