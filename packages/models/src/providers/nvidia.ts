@@ -1,3 +1,4 @@
+import { ModelInfo } from '@yukt/shared';
 import { BaseOpenAICompatibleProvider } from './base-openai-compatible.js';
 import { ModelCapabilities } from '../types.js';
 
@@ -5,8 +6,8 @@ export class NvidiaProvider extends BaseOpenAICompatibleProvider {
   id = 'nvidia';
   name = 'NVIDIA';
 
-  constructor(apiKey: string) {
-    super('https://integrate.api.nvidia.com/v1', apiKey);
+  constructor(apiKey: string, baseUrl = 'https://integrate.api.nvidia.com/v1') {
+    super(baseUrl, apiKey);
   }
 
   async initialize(): Promise<void> {}
@@ -14,7 +15,7 @@ export class NvidiaProvider extends BaseOpenAICompatibleProvider {
   async isAvailable(): Promise<boolean> {
     try {
       const res = await this.fetchWithRetry(`${this.baseUrl}/models`, {
-        headers: this.getHeaders()
+        headers: this.getHeaders(),
       });
       return res.ok;
     } catch {
@@ -22,18 +23,26 @@ export class NvidiaProvider extends BaseOpenAICompatibleProvider {
     }
   }
 
-  async listModels(): Promise<any[]> {
+  async listModels(): Promise<ModelInfo[]> {
     const res = await this.fetchWithRetry(`${this.baseUrl}/models`, {
-      headers: this.getHeaders()
+      headers: this.getHeaders(),
     });
-    const data = await res.json() as any;
-    return data.data.map((m: any) => ({
-      id: m.id,
-      name: m.id,
-      provider: this.id,
-      capabilities: this.getCapabilities(m.id),
-      costTier: 'medium'
-    }));
+    const data = (await res.json()) as { data?: Array<{ id: string }> };
+    const entries = Array.isArray(data.data) ? data.data : [];
+    return entries.map((m) => {
+      const caps = this.getCapabilities(m.id);
+      return {
+        id: m.id,
+        name: m.id,
+        provider: this.id,
+        contextWindow: caps.maxContextWindow,
+        supportsTools: caps.supportsTools,
+        supportsStreaming: caps.supportsStreaming,
+        supportsVision: caps.supportsVision,
+        supportsReasoning: caps.supportsReasoning,
+        costTier: 'medium',
+      };
+    });
   }
 
   getCapabilities(model: string): ModelCapabilities {
@@ -43,7 +52,7 @@ export class NvidiaProvider extends BaseOpenAICompatibleProvider {
       supportsVision: model.toLowerCase().includes('vision'),
       supportsReasoning: false,
       supportsJsonMode: true,
-      maxContextWindow: 32768
+      maxContextWindow: 32768,
     };
   }
 }
