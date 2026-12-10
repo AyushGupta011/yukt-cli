@@ -22,6 +22,9 @@ export interface AppState {
   permissionRequest: { command: string; toolName: string } | null;
   error: Error | string | null;
   tokenUsage: number;
+  costUsd: number;
+  costUnknown: boolean;
+  mode: string;
   contextTokens: number;
   maxContextTokens: number;
   elapsedMs: number;
@@ -43,6 +46,8 @@ export interface AppController {
   setError: (error: Error | string | null) => void;
   clearError: () => void;
   addTokens: (count: number) => void;
+  addCost: (usd: number | null | undefined, known?: boolean) => void;
+  setMode: (mode: string) => void;
   setContextMeter: (tokens: number, maxTokens: number) => void;
   incrementToolCalls: () => void;
 }
@@ -53,6 +58,7 @@ export interface AppProps {
   onPermissionResponse: (response: 'allow' | 'allow_session' | 'deny', toolName: string) => void;
   onCancelRun?: () => void;
   model: string;
+  mode?: string;
   workspaceName: string;
   startTime?: Date;
   maxContextTokens?: number;
@@ -67,6 +73,7 @@ export const App: React.FC<AppProps> = ({
   onPermissionResponse,
   onCancelRun,
   model,
+  mode = 'edit',
   workspaceName,
   startTime = new Date(),
   maxContextTokens = 50000,
@@ -85,6 +92,9 @@ export const App: React.FC<AppProps> = ({
     permissionRequest: null,
     error: null,
     tokenUsage: 0,
+    costUsd: 0,
+    costUnknown: false,
+    mode,
     contextTokens: 0,
     maxContextTokens,
     elapsedMs: 0,
@@ -163,6 +173,18 @@ export const App: React.FC<AppProps> = ({
 
     addTokens: useCallback((count) => {
       setState(s => ({ ...s, tokenUsage: s.tokenUsage + count }));
+    }, []),
+
+    addCost: useCallback((usd, known = true) => {
+      setState(s => ({
+        ...s,
+        costUsd: s.costUsd + (typeof usd === 'number' && Number.isFinite(usd) ? usd : 0),
+        costUnknown: s.costUnknown || !known || usd === null || usd === undefined,
+      }));
+    }, []),
+
+    setMode: useCallback((nextMode) => {
+      setState(s => ({ ...s, mode: nextMode }));
     }, []),
 
     setContextMeter: useCallback((tokens, maxTokens) => {
@@ -333,6 +355,9 @@ export const App: React.FC<AppProps> = ({
           <Box marginTop={1}>
             <StatusBar
               tokenUsage={state.tokenUsage}
+              costUsd={state.costUsd}
+              costUnknown={state.costUnknown}
+              mode={state.mode}
               contextTokens={state.contextTokens}
               maxContextTokens={state.maxContextTokens}
               elapsedTime={elapsedStr}

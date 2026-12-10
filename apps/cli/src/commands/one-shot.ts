@@ -6,7 +6,9 @@ import readline from 'readline';
 
 export interface OneShotOptions {
   model?: string;
+  provider?: string;
   free?: boolean;
+  resume?: string | boolean;
   mode?: string;
   debug?: boolean;
   directory?: string;
@@ -100,10 +102,16 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
 
     console.log(`\n\nCompleted in ${(result.durationMs / 1000).toFixed(1)}s`);
     console.log(`Tokens used: ${result.tokensUsed.totalTokens}`);
+    if (result.costKnown && result.costUsd !== null && result.costUsd !== undefined) {
+      console.log(`Cost: $${result.costUsd.toFixed(4)}`);
+    } else if (result.costKnown === false) {
+      console.log('Cost: unknown (model pricing not configured)');
+    }
     if (result.filesChanged.length > 0) {
       console.log(`Files changed: ${result.filesChanged.join(', ')}`);
     }
 
+    appContext.db?.close();
     process.exit(0);
   } catch (err: unknown) {
     const isCancel = (err instanceof Error && err.name === 'CancellationError') || controller.signal.aborted;

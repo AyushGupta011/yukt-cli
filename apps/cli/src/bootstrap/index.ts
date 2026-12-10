@@ -1,7 +1,11 @@
 import { randomUUID } from 'crypto';
-import { ConfigManager, FileCredentialStore } from '@yukt/config';
-import { Database } from '@yukt/storage';
-import { getSessionsDbPath } from '@yukt/config';
+import {
+  ConfigManager,
+  FileCredentialStore,
+  getSessionsDbPath,
+  resolveSecretValue,
+} from '@yukt/config';
+import { Database, ToolCallRecord } from '@yukt/storage';
 import {
   AnthropicProvider,
   GeminiProvider,
@@ -34,17 +38,30 @@ import {
   SafetyLayer,
 } from '@yukt/safety';
 import { ContextBuilder, ContextMemory, CompactResult } from '@yukt/context';
-import { AgentRuntime, AgentContext, TaskState, compactAgentContext } from '@yukt/core';
+import {
+  AgentLogger,
+  AgentRuntime,
+  AgentContext,
+  SessionPersistence,
+  SessionTraceLogger,
+  TaskState,
+  WorkspaceSnapshotManager,
+  compactAgentContext,
+} from '@yukt/core';
 import { createAgents } from '@yukt/agents';
-import { EventBus, Message } from '@yukt/shared';
+import { createLogger, EventBus, Message } from '@yukt/shared';
 import type { ExecutionMode } from '@yukt/shared';
 
 export interface BootstrapOptions {
   model?: string;
   provider?: string;
   free?: boolean;
-  resume?: string;
+  resume?: string | boolean;
   mode?: string;
+  yes?: boolean;
+  json?: boolean;
+  maxSteps?: number;
+  maxCost?: number;
   debug?: boolean;
   directory?: string;
   configDir?: string;
@@ -53,7 +70,11 @@ export interface BootstrapOptions {
 export interface AppContext {
   directory: string;
   sessionId: string;
+  resumed: boolean;
+  initialMessages: Message[];
+  tracePath: string;
   options: BootstrapOptions;
+  logger: AgentLogger;
   // Core services
   configManager: ConfigManager;
   providerRegistry: ProviderRegistry;
@@ -66,6 +87,9 @@ export interface AppContext {
   agents: ReturnType<typeof createAgents>;
   permissionManager: PermissionManager;
   db?: Database;
+  persistence?: SessionPersistence;
+  snapshotManager: WorkspaceSnapshotManager;
+  traceLogger: SessionTraceLogger;
   compactContext: () => Promise<CompactResult>;
   clearContext: () => void;
   // Factory for creating a fresh AgentContext per task
@@ -79,29 +103,38 @@ export interface AppContext {
 
 export async function bootstrap(options: BootstrapOptions): Promise<AppContext> {
   const directory = options.directory || process.cwd();
+  const logger = createLogger('yukt', { debug: options.debug, silent: options.json });
 
   // ─── 1. Config ───────────────────────────────────────────────────────────
   const configManager = await ConfigManager.create(options.configDir);
   const projectConfig = await configManager.loadProjectConfig(directory);
-  const limits = configManager.getLimits();
-  const mode = (options.mode || configManager.getMode() || 'edit') as ExecutionMode;
+  const baseLimits = configManager.getLimits();
+  const limits = {
+    ...baseLimits,
+    ...(options.maxSteps !== undefined ? { maxAgentIterations: options.maxSteps } : {}),
+    ...(options.maxCost !== undefined ? { maxCostUsd: options.maxCost } : {}),
+  };
+  const mode = (
+    options.yes ? 'auto' : options.mode || configManager.getMode() || 'edit'
+  ) as ExecutionMode;
 
   const credentials = new FileCredentialStore(options.configDir);
 
   // ─── 2. Storage / SQLite ─────────────────────────────────────────────────
   let db: Database | undefined;
+  let persistence: SessionPersistence | undefined;
   try {
     db = new Database(getSessionsDbPath(options.configDir));
     db.initialize();
+    persistence = new SessionPersistence(db);
   } catch (err) {
-    // Storage init failing should not prevent operation (db might be locked)
-    if (options.debug) console.warn('[yukt] Storage init failed:', err);
+    logger.warn({ err }, 'Storage initialization failed');
   }
 
   // ─── 3. Providers ────────────────────────────────────────────────────────
   const providerRegistry = new ProviderRegistry();
 
-  // Helper: get API key from env or credential store, with env taking priority
+  // Helper: get API key from env or credential store, expanding ${ENV_VAR} references
   const getKey = (envVar: string, providerId: string): string | undefined =>
     process.env[envVar] || credentials.get(providerId);
 
@@ -152,31 +185,49 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     // Ollama not running — skip silently
   }
 
-  // Also register any providers from user config
+  // Also register any providers from user/project config
   for (const pc of projectConfig.providers) {
     if (!pc.enabled) continue;
     const existingProvider = providerRegistry.get(pc.id);
-    if (existingProvider) continue; // Already registered
+    if (existingProvider) continue;
 
-    const apiKey = pc.apiKey || getKey(
-      `${pc.type.toUpperCase().replace(/-/g, '_')}_API_KEY`,
-      pc.id
-    );
+    const apiKey =
+      resolveSecretValue(pc.apiKey) ||
+      credentials.get(pc.id) ||
+      getKey(`${pc.type.toUpperCase().replace(/-/g, '_')}_API_KEY`, pc.id);
 
     try {
       let provider;
       switch (pc.type) {
-        case 'anthropic': provider = new AnthropicProvider(apiKey || ''); break;
-        case 'openai': provider = new OpenAIProvider(apiKey || ''); break;
-        case 'gemini': provider = new GeminiProvider(apiKey || ''); break;
-        case 'groq': provider = new GroqProvider(apiKey || ''); break;
-        case 'nvidia': provider = new NvidiaProvider(apiKey || '', pc.baseUrl); break;
+        case 'anthropic':
+          if (!apiKey) continue;
+          provider = new AnthropicProvider(apiKey, pc.baseUrl);
+          break;
+        case 'openai':
+          if (!apiKey) continue;
+          provider = new OpenAIProvider(apiKey);
+          break;
+        case 'gemini':
+          if (!apiKey) continue;
+          provider = new GeminiProvider(apiKey, pc.baseUrl);
+          break;
+        case 'groq':
+          if (!apiKey) continue;
+          provider = new GroqProvider(apiKey);
+          break;
+        case 'nvidia':
+          if (!apiKey) continue;
+          provider = new NvidiaProvider(apiKey, pc.baseUrl);
+          break;
         case 'openai-compatible':
           if (!pc.baseUrl) continue;
           provider = new GenericOpenAIProvider(pc.id, pc.name, pc.baseUrl, apiKey || '');
           break;
-        case 'ollama': provider = new OllamaProvider(pc.baseUrl || 'http://localhost:11434'); break;
-        default: continue;
+        case 'ollama':
+          provider = new OllamaProvider(pc.baseUrl || 'http://localhost:11434/v1');
+          break;
+        default:
+          continue;
       }
       provider.id = pc.id;
       provider.name = pc.name || provider.name;
@@ -184,8 +235,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       if (await provider.isAvailable()) {
         providerRegistry.register(provider);
       }
-    } catch {
-      // Provider failed to initialize
+    } catch (err) {
+      logger.debug({ provider: pc.id, err }, 'Configured provider failed to initialize');
     }
   }
 
@@ -218,29 +269,76 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     toolGateway.register(tool);
   }
 
-  // ─── 7. Event Bus ────────────────────────────────────────────────────────
+  // ─── 7. Event Bus & Trace Logger ─────────────────────────────────────────
   const eventBus = new EventBus();
 
-  // ─── 8. Agent Runtime ────────────────────────────────────────────────────
-  const agentRuntime = new AgentRuntime(toolGateway, eventBus);
+  // ─── 8. Session Resolution & Resume ──────────────────────────────────────
+  let sessionId: string;
+  let resumed = false;
+  const conversationMessages: Message[] = [];
+  const sessionContextBuilder = new ContextBuilder(projectConfig.context.maxTokens);
+  const sessionMemory = new ContextMemory();
+  const completedToolCalls = new Map<string, ToolCallRecord>();
 
-  // ─── 9. Agents ───────────────────────────────────────────────────────────
+  if (options.resume) {
+    if (!persistence) {
+      throw new Error('Cannot resume session: SQLite session storage is unavailable.');
+    }
+    const targetSession =
+      options.resume === true
+        ? persistence.findLatestSession()
+        : persistence.sessions.findById(options.resume);
+    if (!targetSession) {
+      throw new Error(
+        options.resume === true
+          ? 'No previous sessions found to resume.'
+          : `Session not found: ${options.resume}`,
+      );
+    }
+    sessionId = targetSession.id;
+    const restored = persistence.loadSession(sessionId);
+    if (restored) {
+      resumed = true;
+      conversationMessages.push(...restored.messages);
+      if (restored.summary) {
+        sessionContextBuilder.setSummary(restored.summary);
+      }
+      for (const [k, v] of restored.completedToolCalls.entries()) {
+        completedToolCalls.set(k, v);
+      }
+    }
+  } else {
+    sessionId = randomUUID();
+  }
+
+  const traceLogger = new SessionTraceLogger(sessionId, options.configDir);
+  eventBus.onAny((event) => {
+    traceLogger.handleEvent(event);
+  });
+
+  const snapshotManager = new WorkspaceSnapshotManager(sessionId, directory, {
+    configDir: options.configDir,
+    checkpointRepo: persistence?.checkpoints,
+    onWarn: (warning) => logger.warn({ sessionId }, warning),
+  });
+  if (resumed && persistence) {
+    const restored = persistence.loadSession(sessionId);
+    if (restored) {
+      snapshotManager.hydrateFromRecords(restored.checkpoints, restored.initialSnapshotRef);
+    }
+  }
+
+  // ─── 9. Agent Runtime & Supervisor ───────────────────────────────────────
+  const agentRuntime = new AgentRuntime(toolGateway, eventBus);
   const agents = createAgents(agentRuntime);
 
-  // ─── 10. Session ID ──────────────────────────────────────────────────────
-  const sessionId = options.resume || randomUUID();
-
-  // ─── 11. Default permission manager ──────────────────────────────────────
-  // Overridden per-task below; AutoPermissionManager is only used in explicit 'auto' mode.
+  // ─── 10. Default permission manager ──────────────────────────────────────
   const permissionManager: PermissionManager =
     mode === 'auto'
       ? new AutoPermissionManager()
       : new DefaultPermissionManager(async () => 'deny', projectConfig.permissions.default, mode);
 
-  // ─── 12. Persistent conversation state & context factory ─────────────────
-  const conversationMessages: Message[] = [];
-  const sessionContextBuilder = new ContextBuilder(projectConfig.context.maxTokens);
-  const sessionMemory = new ContextMemory();
+  // ─── 11. Persistent conversation state & context factory ─────────────────
   let lastAgentContext: AgentContext | undefined;
 
   const compactContext = async (): Promise<CompactResult> => {
@@ -272,6 +370,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
         keepRecentMessages: projectConfig.context.keepRecentMessages,
         summaryModel: projectConfig.context.summaryModel,
       },
+      pricing: projectConfig.pricing,
+      persistence,
+      snapshotManager,
+      traceLogger,
+      completedToolCalls,
       safety: safetyLayer,
       memory: sessionMemory,
       contextBuilder: sessionContextBuilder,
@@ -280,16 +383,23 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       limits,
       messages: conversationMessages,
       permissions: permissionManager,
-      logger: console,
+      logger,
       onEvent: (event) => eventBus.emit(event),
       onStream: () => {},
     };
-    return compactAgentContext(tempCtx, eventBus, true);
+    const res = await compactAgentContext(tempCtx, eventBus, true);
+    if (res.compacted) {
+      persistence?.checkpointMessages(sessionId, conversationMessages, {
+        summary: sessionContextBuilder.getSummary(),
+      });
+    }
+    return res;
   };
 
   const clearContext = (): void => {
     conversationMessages.length = 0;
     sessionContextBuilder.clear();
+    persistence?.checkpointMessages(sessionId, conversationMessages, { summary: undefined });
     eventBus.emit({
       type: 'context.updated',
       sessionId,
@@ -308,18 +418,17 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     onStream: (content: string) => void,
     onPermissionRequest?: (tool: Tool, input: unknown, description: string) => Promise<'allow' | 'allow_session' | 'deny' | 'block'>
   ): Promise<AgentContext> => {
-    // Select model
+    const preferredModel = options.model || projectConfig.defaultModel;
     const { provider, model } = await modelRouter.route({
       taskComplexity: 'moderate',
       requiresTools: true,
       requiresStreaming: true,
       requiresVision: false,
       preferredProvider: options.provider,
-      preferredModel: options.model,
+      preferredModel,
       freeMode: options.free || false,
     });
 
-    // Enforce --mode: AutoPermissionManager only for explicit 'auto' mode.
     const askHandler = onPermissionRequest ?? (async () => 'deny' as const);
     const taskPermManager: PermissionManager =
       mode === 'auto'
@@ -327,7 +436,20 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
         : new DefaultPermissionManager(askHandler, projectConfig.permissions.default, mode);
 
     sessionContextBuilder.setModel(model.id);
-    conversationMessages.push({ role: 'user', content: userRequest });
+    if (userRequest.trim()) {
+      conversationMessages.push({ role: 'user', content: userRequest });
+    }
+
+    persistence?.ensureSession({
+      sessionId,
+      workspace: directory,
+      model: model.id,
+      status: 'active',
+    });
+    persistence?.checkpointMessages(sessionId, conversationMessages, {
+      summary: sessionContextBuilder.getSummary(),
+      initialSnapshotRef: snapshotManager.getInitialSnapshotRef(),
+    });
 
     const taskState: TaskState = {
       status: 'pending',
@@ -350,6 +472,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
         keepRecentMessages: projectConfig.context.keepRecentMessages,
         summaryModel: projectConfig.context.summaryModel,
       },
+      pricing: projectConfig.pricing,
+      persistence,
+      snapshotManager,
+      traceLogger,
+      completedToolCalls,
       safety: safetyLayer,
       memory: sessionMemory,
       contextBuilder: sessionContextBuilder,
@@ -358,7 +485,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       limits,
       messages: conversationMessages,
       permissions: taskPermManager,
-      logger: console,
+      logger,
       onEvent: (event) => eventBus.emit(event),
       onStream,
     };
@@ -369,7 +496,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   return {
     directory,
     sessionId,
+    resumed,
+    initialMessages: [...conversationMessages],
+    tracePath: traceLogger.getTracePath(),
     options,
+    logger,
     configManager,
     providerRegistry,
     modelRegistry,
@@ -381,6 +512,9 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     agents,
     permissionManager,
     db,
+    persistence,
+    snapshotManager,
+    traceLogger,
     compactContext,
     clearContext,
     createAgentContext,

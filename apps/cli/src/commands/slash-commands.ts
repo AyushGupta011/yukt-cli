@@ -37,15 +37,18 @@ export const COMMANDS: Record<string, SlashCommand> = {
   },
 
   '/connect': {
-    description: 'Add a provider API key (e.g. /connect anthropic sk-...)',
-    handler: async (args, _context) => {
+    description: 'Add a provider API key or ${ENV_VAR} reference (e.g. /connect anthropic ${ANTHROPIC_API_KEY})',
+    handler: async (args, context) => {
       const parts = args.trim().split(' ');
-      if (parts.length < 2) return 'Usage: /connect <provider> <api-key>';
+      if (parts.length < 2) return 'Usage: /connect <provider> <api-key-or-${ENV_VAR}>';
       const [provider, apiKey] = parts;
-      // Store credential in credential store via config manager
-      const credentials = new (await import('@yukt/config')).FileCredentialStore();
+      const { FileCredentialStore, isEnvVarReference } = await import('@yukt/config');
+      const credentials = new FileCredentialStore(context.options.configDir);
       credentials.set(provider!, apiKey!);
-      return `API key saved for provider: ${provider}. Restart yukt to connect.`;
+      const warning = isEnvVarReference(apiKey!)
+        ? `Saved env reference ${apiKey} for ${provider} in ${credentials.getFilePath()}.`
+        : `Warning: stored plaintext key for ${provider} at ${credentials.getFilePath()} (mode 0600 on Unix). Prefer env var references like \${${provider!.toUpperCase()}_API_KEY}.`;
+      return `${warning} Restart yukt to connect.`;
     }
   },
 
@@ -97,8 +100,22 @@ export const COMMANDS: Record<string, SlashCommand> = {
 
   '/sessions': {
     description: 'List recent sessions',
-    handler: async (_args, _context) => {
-      return 'Session history requires database. Current session: active.';
+    handler: async (_args, context) => {
+      if (!context.persistence) {
+        return `Session history requires database. Current session: ${context.sessionId}`;
+      }
+      const sessions = context.persistence.sessions.findRecentWithStats(15);
+      if (sessions.length === 0) {
+        return `No saved sessions yet. Current session: ${context.sessionId}`;
+      }
+      const lines = [
+        'Recent sessions:',
+        ...sessions.map(
+          (s) =>
+            `  ${s.id}  ${s.status.padEnd(10)} ${s.model.padEnd(24)} msgs=${String(s.messageCount).padEnd(4)} cost=$${s.costUsd.toFixed(4)}  ${s.workspace}`,
+        ),
+      ];
+      return lines.join('\n');
     }
   },
 
@@ -111,15 +128,9 @@ export const COMMANDS: Record<string, SlashCommand> = {
   },
 
   '/diff': {
-    description: 'Show git diff of changes made this session',
+    description: 'Show diff of workspace changes since this session started',
     handler: async (_args, context) => {
-      try {
-        const { execSync } = await import('child_process');
-        const diff = execSync('git diff', { cwd: context.directory, encoding: 'utf8' });
-        return diff || 'No changes to show.';
-      } catch {
-        return 'Not a git repository or git not available.';
-      }
+      return context.snapshotManager.diffSinceStart();
     }
   },
 
@@ -128,9 +139,15 @@ export const COMMANDS: Record<string, SlashCommand> = {
     handler: async (args, context) => {
       if (!args.trim()) return 'Usage: /git <command> (e.g. /git status)';
       try {
-        const { execSync } = await import('child_process');
-        const output = execSync(`git ${args}`, { cwd: context.directory, encoding: 'utf8' });
-        return output || '(no output)';
+        const { execFile } = await import('child_process');
+        const { promisify } = await import('util');
+        const execFileAsync = promisify(execFile);
+        const gitArgs = args.trim().split(/\s+/);
+        const { stdout, stderr } = await execFileAsync('git', gitArgs, {
+          cwd: context.directory,
+          encoding: 'utf8',
+        });
+        return stdout || stderr || '(no output)';
       } catch (err: unknown) {
         const execErr = err as { stderr?: string; message?: string };
         return `Git error: ${execErr.stderr || execErr.message || String(err)}`;
@@ -160,29 +177,35 @@ export const COMMANDS: Record<string, SlashCommand> = {
   },
 
   '/checkpoints': {
-    description: 'List git checkpoints created this session',
+    description: 'List session snapshots / checkpoints created this session',
     handler: async (_args, context) => {
-      try {
-        const { execSync } = await import('child_process');
-        const log = execSync('git log --oneline -10', { cwd: context.directory, encoding: 'utf8' });
-        return `Recent commits:\n${log}`;
-      } catch {
-        return 'Not a git repository.';
+      const cps = context.persistence?.checkpoints.findBySessionId(context.sessionId) ?? [];
+      if (cps.length === 0) {
+        return 'No snapshots created yet in this session (created before first modifying tool call).';
       }
+      return [
+        'Session snapshots:',
+        ...cps.map(
+          (cp) =>
+            `  ${cp.id.slice(0, 8)}  ${cp.gitRef.slice(0, 14).padEnd(16)} ${cp.description}  (${cp.createdAt.toISOString()})`,
+        ),
+      ].join('\n');
     }
   },
 
   '/undo': {
-    description: 'Undo last git checkpoint (git reset --soft HEAD~1)',
+    description: 'Restore workspace to the last session snapshot (git snapshot or file backup)',
     handler: async (_args, context) => {
-      try {
-        const { execSync } = await import('child_process');
-        execSync('git reset --soft HEAD~1', { cwd: context.directory });
-        return 'Undid last commit. Changes are staged and preserved.';
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return `Undo failed: ${msg}`;
+      const result = await context.snapshotManager.restoreLastSnapshot();
+      if (result.restored && result.snapshotId) {
+        context.eventBus.emit({
+          type: 'checkpoint.restored',
+          sessionId: context.sessionId,
+          checkpointId: result.snapshotId,
+          timestamp: new Date(),
+        });
       }
+      return result.message;
     }
   },
 

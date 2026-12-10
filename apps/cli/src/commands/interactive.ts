@@ -11,7 +11,7 @@ import { Tool } from '@yukt/tools';
 export interface InteractiveOptions {
   model?: string;
   free?: boolean;
-  resume?: string;
+  resume?: string | boolean;
   mode?: string;
   debug?: boolean;
   directory?: string;
@@ -36,7 +36,8 @@ export async function startInteractive(options: InteractiveOptions) {
   const workspaceName = path.basename(dir);
 
   // The selected model name (will be updated as model is selected)
-  let currentModelName = options.model || 'auto';
+  let currentModelName = options.model || appContext.configManager.getDefaultModel() || 'auto';
+  const effectiveMode = options.mode || appContext.configManager.getMode() || 'edit';
 
   // Track pending permission request resolvers so TUI callbacks can resolve them
   let pendingPermissionResolve: ((action: 'allow' | 'allow_session' | 'deny' | 'block') => void) | null = null;
@@ -44,6 +45,7 @@ export async function startInteractive(options: InteractiveOptions) {
   // Controller reference — populated once React renders
   let tuiController: AppController | null = null;
   let activeAbortController: AbortController | null = null;
+  const activeToolQueues = new Map<string, string[]>();
 
   // Wire EventBus → TUI updates
   eventBus.on('agent.started', (e) => {
@@ -59,21 +61,41 @@ export async function startInteractive(options: InteractiveOptions) {
     tuiController?.updateAgent(e.agentId, 'failed');
   });
 
+  eventBus.on('model.request.completed', (e) => {
+    tuiController?.addCost(e.costUsd, e.costKnown);
+  });
+
   eventBus.on('tool.started', (e) => {
-    const id = `${e.toolName}-${Date.now()}`;
+    const id = e.toolCallId || `${e.toolName}-${randomUUID()}`;
+    const queue = activeToolQueues.get(e.toolName) ?? [];
+    queue.push(id);
+    activeToolQueues.set(e.toolName, queue);
     tuiController?.addToolExecution({ id, name: e.toolName, status: 'running', message: `Running ${e.toolName}...` });
     tuiController?.incrementToolCalls();
   });
 
   eventBus.on('tool.completed', (e) => {
-    // Mark latest matching tool as success
-    const id = `${e.toolName}-${Date.now()}`;
-    tuiController?.updateTool(id, 'success', `✓ ${e.toolName}`);
+    const queue = activeToolQueues.get(e.toolName);
+    const id = e.toolCallId || queue?.shift();
+    if (id) {
+      if (e.toolCallId && queue) {
+        const idx = queue.indexOf(e.toolCallId);
+        if (idx >= 0) queue.splice(idx, 1);
+      }
+      tuiController?.updateTool(id, 'success', `✓ ${e.toolName}`);
+    }
   });
 
   eventBus.on('tool.failed', (e) => {
-    const id = `${e.toolName}-${Date.now()}`;
-    tuiController?.updateTool(id, 'error', `✗ ${e.toolName}: ${e.error}`);
+    const queue = activeToolQueues.get(e.toolName);
+    const id = e.toolCallId || queue?.shift();
+    if (id) {
+      if (e.toolCallId && queue) {
+        const idx = queue.indexOf(e.toolCallId);
+        if (idx >= 0) queue.splice(idx, 1);
+      }
+      tuiController?.updateTool(id, 'error', `✗ ${e.toolName}: ${e.error}`);
+    }
   });
 
   eventBus.on('context.updated', (e) => {
@@ -197,9 +219,24 @@ export async function startInteractive(options: InteractiveOptions) {
     }
   };
 
+  const resumedInitialMessages = appContext.resumed
+    ? appContext.initialMessages
+        .filter((m): m is typeof m & { role: 'user' | 'assistant' | 'system' } =>
+          m.role === 'user' || m.role === 'assistant' || m.role === 'system',
+        )
+        .filter((m) => Boolean(m.content && m.content.trim()))
+        .map((m) => ({
+          id: (m as { id?: string }).id || randomUUID(),
+          role: m.role,
+          content: m.content,
+        }))
+    : undefined;
+
   const { waitUntilExit } = render(
     React.createElement(App, {
+      initialState: resumedInitialMessages ? { messages: resumedInitialMessages } : undefined,
       model: currentModelName,
+      mode: effectiveMode,
       workspaceName,
       onSubmitPrompt,
       onPermissionResponse,
@@ -216,8 +253,10 @@ export async function startInteractive(options: InteractiveOptions) {
       onCancelRun();
       return;
     }
+    appContext.db?.close();
     process.exit(130);
   });
 
   await waitUntilExit();
+  appContext.db?.close();
 }
