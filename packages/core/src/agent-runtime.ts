@@ -1,8 +1,126 @@
 import { ToolGateway } from '@yukt/tools';
-import { ToolDefinition, GenerateRequest, GenerateResponse } from '@yukt/models';
+import { ToolDefinition, GenerateRequest, GenerateResponse, LLMProvider } from '@yukt/models';
+import { compactMessages, CompactResult, countMessagesTokens, countTokens } from '@yukt/context';
 import { BudgetExceededError, CancellationError, Message, AgentResult, ToolCall } from '@yukt/shared';
 import { AgentContext, Agent, EventBus } from './types.js';
 import { zodSchemaToJsonSchema } from './schema-utils.js';
+
+async function resolveSummarizer(
+  context: AgentContext,
+): Promise<{ provider: LLMProvider; modelId: string }> {
+  if (context.summaryProvider) {
+    return {
+      provider: context.summaryProvider,
+      modelId: context.contextConfig?.summaryModel || context.summaryProvider.id,
+    };
+  }
+  if (context.modelRouter) {
+    try {
+      const routed = await context.modelRouter.route({
+        taskComplexity: 'simple',
+        requiresTools: false,
+        requiresStreaming: false,
+        requiresVision: false,
+        preferredModel: context.contextConfig?.summaryModel,
+        freeMode: false,
+      });
+      return { provider: routed.provider, modelId: routed.model.id };
+    } catch {
+      // Fall back to active provider below
+    }
+  }
+  return {
+    provider: context.provider,
+    modelId: context.contextConfig?.summaryModel || context.model.id,
+  };
+}
+
+export async function compactAgentContext(
+  context: AgentContext,
+  eventBus: EventBus,
+  force = false,
+): Promise<CompactResult> {
+  const maxTokens = context.contextConfig?.maxTokens ?? context.contextBuilder.getMaxTokens();
+  const thresholdRatio = context.contextConfig?.compactThresholdRatio ?? 0.8;
+  const keepRecentMessages = context.contextConfig?.keepRecentMessages ?? 6;
+  const systemPrompt = context.contextBuilder.build();
+
+  const compacted = await compactMessages({
+    messages: context.messages,
+    systemPrompt,
+    maxTokens,
+    thresholdRatio,
+    keepRecentMessages,
+    model: context.model.id,
+    force,
+    previousSummary: context.contextBuilder.getSummary(),
+    summarize: async (olderMessages, previousSummary) => {
+      try {
+        const { provider, modelId } = await resolveSummarizer(context);
+        const transcript = olderMessages
+          .map((m) => {
+            const toolInfo = m.toolCalls?.length
+              ? ` [toolCalls: ${m.toolCalls.map((t) => t.name).join(', ')}]`
+              : '';
+            const callId = m.toolCallId ? ` [toolCallId=${m.toolCallId}]` : '';
+            return `${m.role.toUpperCase()}${callId}${toolInfo}: ${m.content}`;
+          })
+          .join('\n');
+        const res = await provider.generate({
+          model: modelId,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Summarize the earlier conversation turns concisely. Preserve file paths, edits made, key decisions, errors, and open next steps.',
+            },
+            {
+              role: 'user',
+              content: previousSummary
+                ? `${previousSummary}\n\nNewer turns:\n${transcript}`
+                : transcript,
+            },
+          ],
+          maxTokens: 512,
+          signal: context.signal,
+        });
+        if (res.content.trim()) {
+          return res.content.trim();
+        }
+      } catch {
+        // Fallback summary below if model summarization fails
+      }
+      return olderMessages
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .slice(-8)
+        .map((m) => `${m.role}: ${m.content.slice(0, 120)}`)
+        .join('\n');
+    },
+  });
+
+  if (compacted.compacted) {
+    if (compacted.summary !== undefined) {
+      context.contextBuilder.setSummary(compacted.summary);
+    }
+    context.messages.splice(0, context.messages.length, ...compacted.messages);
+  }
+
+  const nextSystemTokens = context.contextBuilder.getTokenCount();
+  const nextHistoryTokens = countMessagesTokens(context.messages, context.model.id);
+
+  eventBus.emit({
+    type: 'context.updated',
+    sessionId: context.sessionId,
+    systemTokens: nextSystemTokens,
+    historyTokens: nextHistoryTokens,
+    totalTokens: nextSystemTokens + nextHistoryTokens,
+    maxTokens,
+    compacted: compacted.compacted,
+    timestamp: new Date(),
+  });
+
+  return compacted;
+}
 
 export class AgentRuntime {
   constructor(
@@ -23,6 +141,7 @@ export class AgentRuntime {
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
     let toolCallsCount = 0;
+    let lastReportedUsage: { tokens: number; messageCount: number } | undefined;
 
     const toolDefs = this.buildToolDefinitions();
 
@@ -44,37 +163,105 @@ export class AgentRuntime {
           );
         }
 
+        const compacted = await compactAgentContext(context, this.eventBus, false);
+        if (compacted.compacted) {
+          lastReportedUsage = undefined;
+        }
+
         const systemPrompt = context.contextBuilder.build();
+        const maxContextTokens =
+          context.contextConfig?.maxTokens ?? context.contextBuilder.getMaxTokens();
+        const systemTokens = countTokens(systemPrompt, context.model.id);
+        const estimatedHistoryTokens =
+          lastReportedUsage && context.messages.length >= lastReportedUsage.messageCount
+            ? Math.max(0, lastReportedUsage.tokens - systemTokens) +
+              countMessagesTokens(
+                context.messages.slice(lastReportedUsage.messageCount),
+                context.model.id,
+              )
+            : countMessagesTokens(context.messages, context.model.id);
 
-        const request: GenerateRequest = {
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...context.messages
-          ],
-          model: context.model.id,
-          tools: toolDefs,
-          signal: context.signal
-        };
-
-        // Emit model request started
         this.eventBus.emit({
-          type: 'model.request.started',
+          type: 'context.updated',
           sessionId: context.sessionId,
-          provider: context.provider.id,
-          model: context.model.id,
-          timestamp: new Date()
+          systemTokens,
+          historyTokens: estimatedHistoryTokens,
+          totalTokens: systemTokens + estimatedHistoryTokens,
+          maxTokens: maxContextTokens,
+          timestamp: new Date(),
         });
 
-        let response;
+        const buildRequest = (modelId: string): GenerateRequest => ({
+          messages: [
+            { role: 'system', content: systemPrompt },
+            ...context.messages,
+          ],
+          model: modelId,
+          tools: toolDefs,
+          signal: context.signal,
+        });
 
-        // Use streaming if the model supports it, otherwise fall back to generate
-        if (context.model.supportsStreaming) {
-          response = await this.streamGenerate(request, context, (chunk) => {
-            context.onStream(context.safety.validateOutput(chunk));
+        const runSingleProvider = async (
+          provider: LLMProvider,
+          modelId: string,
+          supportsStreaming: boolean,
+        ): Promise<GenerateResponse> => {
+          const req = buildRequest(modelId);
+          this.eventBus.emit({
+            type: 'model.request.started',
+            sessionId: context.sessionId,
+            provider: provider.id,
+            model: modelId,
+            timestamp: new Date(),
           });
+
+          if (supportsStreaming) {
+            return this.streamGenerateWithProvider(req, provider, context, (chunk) => {
+              context.onStream(context.safety.validateOutput(chunk));
+            });
+          }
+          return provider.generate(req);
+        };
+
+        let response: GenerateResponse;
+        if (context.modelRouter) {
+          const fallbackResult = await context.modelRouter.executeWithFallback(
+            {
+              taskComplexity: 'moderate',
+              requiresTools: true,
+              requiresStreaming: context.model.supportsStreaming,
+              requiresVision: false,
+              preferredProvider: context.provider.id,
+              preferredModel: context.model.id,
+              fallbackModels: context.fallbackModels,
+              fallbackProviders: context.fallbackProviders,
+              freeMode: false,
+            },
+            ({ provider, model }) =>
+              runSingleProvider(provider, model.id, model.supportsStreaming),
+          );
+
+          for (const attempt of fallbackResult.fallbacks) {
+            this.eventBus.emit({
+              type: 'model.request.failed',
+              sessionId: context.sessionId,
+              provider: attempt.provider,
+              model: attempt.model,
+              error: attempt.reason,
+              timestamp: new Date(),
+            });
+          }
+          context.provider = fallbackResult.provider;
+          context.model = fallbackResult.model;
+          response = fallbackResult.value;
         } else {
-          response = await context.provider.generate(request);
+          response = await runSingleProvider(
+            context.provider,
+            context.model.id,
+            context.model.supportsStreaming,
+          );
         }
+
         response = {
           ...response,
           content: context.safety.validateOutput(response.content),
@@ -104,6 +291,22 @@ export class AgentRuntime {
           content: response.content,
           toolCalls: response.toolCalls
         });
+
+        if (iterInTokens > 0) {
+          lastReportedUsage = {
+            tokens: iterInTokens + iterOutTokens,
+            messageCount: context.messages.length,
+          };
+          this.eventBus.emit({
+            type: 'context.updated',
+            sessionId: context.sessionId,
+            systemTokens,
+            historyTokens: Math.max(0, iterInTokens + iterOutTokens - systemTokens),
+            totalTokens: iterInTokens + iterOutTokens,
+            maxTokens: maxContextTokens,
+            timestamp: new Date(),
+          });
+        }
 
         if (response.toolCalls && response.toolCalls.length > 0) {
           const budgetAfterModel = context.safety.checkBudget();
@@ -195,8 +398,9 @@ export class AgentRuntime {
   /**
    * Streams a generate request and accumulates the full response.
    */
-  private async streamGenerate(
+  private async streamGenerateWithProvider(
     request: GenerateRequest,
+    provider: LLMProvider,
     context: AgentContext,
     onChunk: (content: string) => void
   ): Promise<GenerateResponse> {
@@ -253,7 +457,7 @@ export class AgentRuntime {
     };
 
     try {
-      const stream = context.provider.stream(request);
+      const stream = provider.stream(request);
       for await (const event of stream) {
         if (context.signal.aborted) {
           throw new CancellationError('Agent execution aborted');
@@ -345,7 +549,7 @@ export class AgentRuntime {
         throw err instanceof CancellationError ? err : new CancellationError('Agent execution aborted');
       }
       // Only fall back to non-streaming for non-abort stream failures
-      return await context.provider.generate(request);
+      return await provider.generate(request);
     }
 
     return {
@@ -354,7 +558,7 @@ export class AgentRuntime {
       usage: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens },
       finishReason,
       model: request.model,
-      provider: context.provider.id
+      provider: provider.id
     };
   }
 
@@ -460,9 +664,7 @@ export class AgentRuntime {
           }
         }
 
-        context.contextBuilder.addToolResult(toolName, resultContent);
-
-        // Emit tool.completed or tool.failed
+        // Single source of truth for conversation messages: do NOT duplicate tool results in system prompt
         if (result.success) {
           this.eventBus.emit({
             type: 'tool.completed',

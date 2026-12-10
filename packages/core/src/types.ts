@@ -1,10 +1,17 @@
 // The requested types for @yukt/core
 import { Message, AgentResult, ExecutionMode, YuktEvent, ModelInfo } from '@yukt/shared';
-import { LLMProvider } from '@yukt/models';
+import { LLMProvider, ModelRouter } from '@yukt/models';
 import { ToolGateway, PermissionManager } from '@yukt/tools';
 import { SafetyLayer } from '@yukt/safety';
 import { ContextMemory, ContextBuilder } from '@yukt/context';
 import { LimitsConfig } from '@yukt/config';
+
+export interface ContextCompactionConfig {
+  maxTokens?: number;
+  compactThresholdRatio?: number;
+  keepRecentMessages?: number;
+  summaryModel?: string;
+}
 
 export interface AgentContext {
   sessionId: string;
@@ -14,6 +21,11 @@ export interface AgentContext {
   toolGateway: ToolGateway;
   provider: LLMProvider;
   model: ModelInfo;
+  modelRouter?: ModelRouter;
+  fallbackModels?: string[];
+  fallbackProviders?: string[];
+  summaryProvider?: LLMProvider;
+  contextConfig?: ContextCompactionConfig;
   safety: SafetyLayer;
   memory: ContextMemory;
   contextBuilder: ContextBuilder;

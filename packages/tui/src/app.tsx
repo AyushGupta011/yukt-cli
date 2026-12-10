@@ -22,6 +22,8 @@ export interface AppState {
   permissionRequest: { command: string; toolName: string } | null;
   error: Error | string | null;
   tokenUsage: number;
+  contextTokens: number;
+  maxContextTokens: number;
   elapsedMs: number;
   toolCallCount: number;
 }
@@ -41,6 +43,7 @@ export interface AppController {
   setError: (error: Error | string | null) => void;
   clearError: () => void;
   addTokens: (count: number) => void;
+  setContextMeter: (tokens: number, maxTokens: number) => void;
   incrementToolCalls: () => void;
 }
 
@@ -52,6 +55,7 @@ export interface AppProps {
   model: string;
   workspaceName: string;
   startTime?: Date;
+  maxContextTokens?: number;
   availableModels?: { label: string; value: string }[];
 }
 
@@ -65,6 +69,7 @@ export const App: React.FC<AppProps> = ({
   model,
   workspaceName,
   startTime = new Date(),
+  maxContextTokens = 50000,
   availableModels = [],
 }) => {
   const [activeModel, setActiveModel] = useState<string>(model);
@@ -80,6 +85,8 @@ export const App: React.FC<AppProps> = ({
     permissionRequest: null,
     error: null,
     tokenUsage: 0,
+    contextTokens: 0,
+    maxContextTokens,
     elapsedMs: 0,
     toolCallCount: 0,
     ...initialState,
@@ -156,6 +163,10 @@ export const App: React.FC<AppProps> = ({
 
     addTokens: useCallback((count) => {
       setState(s => ({ ...s, tokenUsage: s.tokenUsage + count }));
+    }, []),
+
+    setContextMeter: useCallback((tokens, maxTokens) => {
+      setState(s => ({ ...s, contextTokens: tokens, maxContextTokens: maxTokens }));
     }, []),
 
     incrementToolCalls: useCallback(() => {
@@ -322,10 +333,12 @@ export const App: React.FC<AppProps> = ({
           <Box marginTop={1}>
             <StatusBar
               tokenUsage={state.tokenUsage}
+              contextTokens={state.contextTokens}
+              maxContextTokens={state.maxContextTokens}
               elapsedTime={elapsedStr}
               toolCalls={state.toolCallCount}
               model={activeModel}
-              workspaceName="yukt"
+              workspaceName={workspaceName || 'yukt'}
               isProcessing={state.isProcessing}
             />
           </Box>

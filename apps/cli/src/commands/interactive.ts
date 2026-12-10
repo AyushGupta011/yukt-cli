@@ -76,6 +76,10 @@ export async function startInteractive(options: InteractiveOptions) {
     tuiController?.updateTool(id, 'error', `✗ ${e.toolName}: ${e.error}`);
   });
 
+  eventBus.on('context.updated', (e) => {
+    tuiController?.setContextMeter(e.totalTokens, e.maxTokens);
+  });
+
   // Permission handler — the bridge between DefaultPermissionManager and the TUI
   const onPermissionRequest = async (
     tool: Tool,
@@ -201,6 +205,7 @@ export async function startInteractive(options: InteractiveOptions) {
       onPermissionResponse,
       onCancelRun,
       startTime: new Date(),
+      maxContextTokens: appContext.configManager.getConfig().context.maxTokens,
       availableModels,
     })
   );

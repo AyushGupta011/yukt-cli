@@ -33,10 +33,10 @@ import {
   BudgetEnforcer,
   SafetyLayer,
 } from '@yukt/safety';
-import { ContextBuilder, ContextMemory } from '@yukt/context';
-import { AgentRuntime, AgentContext, TaskState } from '@yukt/core';
+import { ContextBuilder, ContextMemory, CompactResult } from '@yukt/context';
+import { AgentRuntime, AgentContext, TaskState, compactAgentContext } from '@yukt/core';
 import { createAgents } from '@yukt/agents';
-import { EventBus } from '@yukt/shared';
+import { EventBus, Message } from '@yukt/shared';
 import type { ExecutionMode } from '@yukt/shared';
 
 export interface BootstrapOptions {
@@ -66,6 +66,8 @@ export interface AppContext {
   agents: ReturnType<typeof createAgents>;
   permissionManager: PermissionManager;
   db?: Database;
+  compactContext: () => Promise<CompactResult>;
+  clearContext: () => void;
   // Factory for creating a fresh AgentContext per task
   createAgentContext: (
     userRequest: string,
@@ -235,7 +237,71 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       ? new AutoPermissionManager()
       : new DefaultPermissionManager(async () => 'deny', projectConfig.permissions.default, mode);
 
-  // ─── 12. Agent context factory ───────────────────────────────────────────
+  // ─── 12. Persistent conversation state & context factory ─────────────────
+  const conversationMessages: Message[] = [];
+  const sessionContextBuilder = new ContextBuilder(projectConfig.context.maxTokens);
+  const sessionMemory = new ContextMemory();
+  let lastAgentContext: AgentContext | undefined;
+
+  const compactContext = async (): Promise<CompactResult> => {
+    if (lastAgentContext) {
+      return compactAgentContext(lastAgentContext, eventBus, true);
+    }
+    const controller = new AbortController();
+    const { provider, model } = await modelRouter.route({
+      taskComplexity: 'moderate',
+      requiresTools: false,
+      requiresStreaming: false,
+      requiresVision: false,
+      preferredProvider: options.provider,
+      preferredModel: options.model,
+      freeMode: options.free || false,
+    });
+    const tempCtx: AgentContext = {
+      sessionId,
+      userRequest: '',
+      taskState: { status: 'pending', filesChanged: [], debugAttempts: 0 },
+      workspace: directory,
+      toolGateway,
+      provider,
+      model,
+      modelRouter,
+      contextConfig: {
+        maxTokens: projectConfig.context.maxTokens,
+        compactThresholdRatio: projectConfig.context.compactThresholdRatio,
+        keepRecentMessages: projectConfig.context.keepRecentMessages,
+        summaryModel: projectConfig.context.summaryModel,
+      },
+      safety: safetyLayer,
+      memory: sessionMemory,
+      contextBuilder: sessionContextBuilder,
+      mode,
+      signal: controller.signal,
+      limits,
+      messages: conversationMessages,
+      permissions: permissionManager,
+      logger: console,
+      onEvent: (event) => eventBus.emit(event),
+      onStream: () => {},
+    };
+    return compactAgentContext(tempCtx, eventBus, true);
+  };
+
+  const clearContext = (): void => {
+    conversationMessages.length = 0;
+    sessionContextBuilder.clear();
+    eventBus.emit({
+      type: 'context.updated',
+      sessionId,
+      systemTokens: sessionContextBuilder.getTokenCount(),
+      historyTokens: 0,
+      totalTokens: sessionContextBuilder.getTokenCount(),
+      maxTokens: projectConfig.context.maxTokens,
+      compacted: false,
+      timestamp: new Date(),
+    });
+  };
+
   const createAgentContext = async (
     userRequest: string,
     signal: AbortSignal,
@@ -260,8 +326,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
         ? new AutoPermissionManager()
         : new DefaultPermissionManager(askHandler, projectConfig.permissions.default, mode);
 
-    const contextBuilder = new ContextBuilder(projectConfig.context.maxTokens);
-    const memory = new ContextMemory();
+    sessionContextBuilder.setModel(model.id);
+    conversationMessages.push({ role: 'user', content: userRequest });
 
     const taskState: TaskState = {
       status: 'pending',
@@ -269,7 +335,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       debugAttempts: 0,
     };
 
-    return {
+    const agentContext: AgentContext = {
       sessionId,
       userRequest,
       taskState,
@@ -277,18 +343,27 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       toolGateway,
       provider,
       model,
+      modelRouter,
+      contextConfig: {
+        maxTokens: projectConfig.context.maxTokens,
+        compactThresholdRatio: projectConfig.context.compactThresholdRatio,
+        keepRecentMessages: projectConfig.context.keepRecentMessages,
+        summaryModel: projectConfig.context.summaryModel,
+      },
       safety: safetyLayer,
-      memory,
-      contextBuilder,
+      memory: sessionMemory,
+      contextBuilder: sessionContextBuilder,
       mode,
       signal,
       limits,
-      messages: [{ role: 'user', content: userRequest }],
+      messages: conversationMessages,
       permissions: taskPermManager,
       logger: console,
       onEvent: (event) => eventBus.emit(event),
       onStream,
     };
+    lastAgentContext = agentContext;
+    return agentContext;
   };
 
   return {
@@ -306,6 +381,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     agents,
     permissionManager,
     db,
+    compactContext,
+    clearContext,
     createAgentContext,
   };
 }

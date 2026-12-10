@@ -187,15 +187,20 @@ export const COMMANDS: Record<string, SlashCommand> = {
   },
 
   '/compact': {
-    description: 'Compact conversation context (summarize older messages)',
-    handler: async () => {
-      return 'Context compaction will happen automatically when the context window fills up.';
+    description: 'Compact conversation context (clear old tool outputs and summarize older turns)',
+    handler: async (_args, context) => {
+      const res = await context.compactContext();
+      if (!res.compacted) {
+        return `Nothing to compact (${res.afterTokens} tokens used).`;
+      }
+      return `Compacted context: ${res.beforeTokens} -> ${res.afterTokens} tokens (${res.clearedToolOutputs} tool outputs cleared, ${res.summarizedCount} messages summarized).`;
     }
   },
 
   '/clear': {
     description: 'Clear conversation context',
-    handler: async () => {
+    handler: async (_args, context) => {
+      context.clearContext();
       return 'Context cleared. Start a new task.';
     }
   },
