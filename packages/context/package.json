@@ -17,8 +17,8 @@
     "clean": "rimraf dist"
   },
   "dependencies": {
-    "@yukt/shared": "*",
-    "@yukt/config": "*",
+    "@yukt/shared": "workspace:*",
+    "@yukt/config": "workspace:*",
     "zod": "^3.22.4",
     "pino": "^8.19.0",
     "picomatch": "^4.0.1"

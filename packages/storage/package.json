@@ -23,8 +23,8 @@
     "@types/better-sqlite3": "^7.6.11"
   },
   "dependencies": {
-    "@yukt/shared": "*",
-    "@yukt/config": "*",
+    "@yukt/shared": "workspace:*",
+    "@yukt/config": "workspace:*",
     "better-sqlite3": "^11.1.2"
   }
 }

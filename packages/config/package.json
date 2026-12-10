@@ -23,7 +23,7 @@
     "@types/fs-extra": "^11.0.4"
   },
   "dependencies": {
-    "@yukt/shared": "*",
+    "@yukt/shared": "workspace:*",
     "zod": "^3.23.8",
     "fs-extra": "^11.2.0"
   }

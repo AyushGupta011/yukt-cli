@@ -17,13 +17,13 @@
     "clean": "rimraf dist"
   },
   "dependencies": {
-    "@yukt/shared": "*",
-    "@yukt/config": "*",
-    "@yukt/models": "*",
-    "@yukt/tools": "*",
-    "@yukt/context": "*",
-    "@yukt/safety": "*",
-    "@yukt/storage": "*",
+    "@yukt/shared": "workspace:*",
+    "@yukt/config": "workspace:*",
+    "@yukt/models": "workspace:*",
+    "@yukt/tools": "workspace:*",
+    "@yukt/context": "workspace:*",
+    "@yukt/safety": "workspace:*",
+    "@yukt/storage": "workspace:*",
     "zod": "^3.22.4",
     "pino": "^8.19.0"
   },
