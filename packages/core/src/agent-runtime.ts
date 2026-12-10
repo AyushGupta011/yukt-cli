@@ -161,6 +161,14 @@ export class AgentRuntime {
     private eventBus: EventBus,
   ) {}
 
+  private checkpointSession(context: AgentContext): void {
+    context.persistence?.checkpointMessages(context.sessionId, context.messages, {
+      summary: context.contextBuilder.getSummary(),
+      initialSnapshotRef: context.snapshotManager?.getInitialSnapshotRef(),
+      todos: context.todos,
+    });
+  }
+
   async runAgent(agent: Agent, context: AgentContext): Promise<AgentResult> {
     const startTime = Date.now();
     const runId = context.agentRunId || randomUUID();
@@ -185,10 +193,7 @@ export class AgentRuntime {
       agentName: agent.name,
       input: context.userRequest,
     });
-    context.persistence?.checkpointMessages(context.sessionId, context.messages, {
-      summary: context.contextBuilder.getSummary(),
-      initialSnapshotRef: context.snapshotManager?.getInitialSnapshotRef(),
-    });
+    this.checkpointSession(context);
 
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
@@ -208,10 +213,7 @@ export class AgentRuntime {
         toolCallsCount += pendingTail.length;
         const resumedToolResults = await this.executeToolCalls(pendingTail, context, runId);
         context.messages.push(...resumedToolResults);
-        context.persistence?.checkpointMessages(context.sessionId, context.messages, {
-          summary: context.contextBuilder.getSummary(),
-          initialSnapshotRef: context.snapshotManager?.getInitialSnapshotRef(),
-        });
+        this.checkpointSession(context);
         if (context.signal.aborted) {
           throw new CancellationError('Agent execution aborted');
         }
@@ -248,10 +250,7 @@ export class AgentRuntime {
         const compacted = await compactAgentContext(context, this.eventBus, false);
         if (compacted.compacted) {
           lastReportedUsage = undefined;
-          context.persistence?.checkpointMessages(context.sessionId, context.messages, {
-            summary: context.contextBuilder.getSummary(),
-            initialSnapshotRef: context.snapshotManager?.getInitialSnapshotRef(),
-          });
+          this.checkpointSession(context);
         }
 
         const systemPrompt = context.contextBuilder.build();
@@ -424,10 +423,7 @@ export class AgentRuntime {
           content: response.content,
           toolCalls: response.toolCalls
         });
-        context.persistence?.checkpointMessages(context.sessionId, context.messages, {
-          summary: context.contextBuilder.getSummary(),
-          initialSnapshotRef: context.snapshotManager?.getInitialSnapshotRef(),
-        });
+        this.checkpointSession(context);
 
         if (iterInTokens > 0) {
           lastReportedUsage = {
@@ -455,7 +451,7 @@ export class AgentRuntime {
                 content: `Tool execution skipped: ${budgetAfterModel.reason || 'Budget exceeded'}`,
               });
             }
-            context.persistence?.checkpointMessages(context.sessionId, context.messages);
+            this.checkpointSession(context);
           }
           this.eventBus.emit({
             type: 'budget.event',
@@ -478,10 +474,7 @@ export class AgentRuntime {
           toolCallsCount += response.toolCalls.length;
           const toolResults = await this.executeToolCalls(response.toolCalls, context, runId);
           context.messages.push(...toolResults);
-          context.persistence?.checkpointMessages(context.sessionId, context.messages, {
-            summary: context.contextBuilder.getSummary(),
-            initialSnapshotRef: context.snapshotManager?.getInitialSnapshotRef(),
-          });
+          this.checkpointSession(context);
           if (context.signal.aborted) {
             throw new CancellationError('Agent execution aborted');
           }
@@ -581,10 +574,7 @@ export class AgentRuntime {
         durationMs,
       };
 
-      context.persistence?.checkpointMessages(context.sessionId, context.messages, {
-        summary: context.contextBuilder.getSummary(),
-        initialSnapshotRef: context.snapshotManager?.getInitialSnapshotRef(),
-      });
+      this.checkpointSession(context);
       context.persistence?.finishRun({
         runId,
         sessionId: context.sessionId,
@@ -896,6 +886,30 @@ export class AgentRuntime {
           signal: context.signal,
           permissions: context.permissions,
           logger: context.logger,
+          sandbox: context.sandbox,
+          sandboxImage: context.sandboxImage,
+          todos: (context.todos ??= []),
+          injectionTainted: context.injectionTainted,
+          onTodoUpdate: (todos) => {
+            context.todos = todos;
+            this.eventBus.emit({
+              type: 'todo.updated',
+              sessionId: context.sessionId,
+              todos,
+              timestamp: new Date(),
+            });
+          },
+          onInjectionDetected: (info) => {
+            context.injectionTainted = true;
+            this.eventBus.emit({
+              type: 'security.injection_detected',
+              sessionId: context.sessionId,
+              toolName: info.toolName,
+              source: info.source,
+              patterns: info.patterns,
+              timestamp: new Date(),
+            });
+          },
           onPolicyDecision: (info) => {
             this.eventBus.emit({
               type: 'policy.decision',
@@ -907,6 +921,9 @@ export class AgentRuntime {
             });
           },
         });
+        if (result.metadata?.injectionDetected || context.permissions.isInjectionTainted?.()) {
+          context.injectionTainted = true;
+        }
 
         const safeOutput = result.output ? context.safety.validateOutput(result.output) : '';
         const sanitizedError = result.error ? context.safety.validateOutput(result.error) : undefined;
@@ -1016,7 +1033,7 @@ export class AgentRuntime {
     return this.toolGateway.list().map(t => ({
       name: t.name,
       description: t.description,
-      parameters: zodSchemaToJsonSchema(t.inputSchema)
+      parameters: t.jsonSchemaOverride ?? zodSchemaToJsonSchema(t.inputSchema)
     }));
   }
 }

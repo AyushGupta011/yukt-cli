@@ -13,6 +13,7 @@ export interface InteractiveOptions {
   free?: boolean;
   resume?: string | boolean;
   mode?: string;
+  sandbox?: boolean;
   debug?: boolean;
   directory?: string;
 }
@@ -100,6 +101,10 @@ export async function startInteractive(options: InteractiveOptions) {
 
   eventBus.on('context.updated', (e) => {
     tuiController?.setContextMeter(e.totalTokens, e.maxTokens);
+  });
+
+  eventBus.on('todo.updated', (e) => {
+    tuiController?.setTodos(e.todos);
   });
 
   // Permission handler — the bridge between DefaultPermissionManager and the TUI
@@ -234,7 +239,13 @@ export async function startInteractive(options: InteractiveOptions) {
 
   const { waitUntilExit } = render(
     React.createElement(App, {
-      initialState: resumedInitialMessages ? { messages: resumedInitialMessages } : undefined,
+      initialState:
+        resumedInitialMessages || appContext.initialTodos.length > 0
+          ? {
+              ...(resumedInitialMessages ? { messages: resumedInitialMessages } : {}),
+              ...(appContext.initialTodos.length > 0 ? { todos: appContext.initialTodos } : {}),
+            }
+          : undefined,
       model: currentModelName,
       mode: effectiveMode,
       workspaceName,
@@ -253,10 +264,9 @@ export async function startInteractive(options: InteractiveOptions) {
       onCancelRun();
       return;
     }
-    appContext.db?.close();
-    process.exit(130);
+    void appContext.shutdown().finally(() => process.exit(130));
   });
 
   await waitUntilExit();
-  appContext.db?.close();
+  await appContext.shutdown();
 }

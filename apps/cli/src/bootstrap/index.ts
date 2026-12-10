@@ -21,6 +21,7 @@ import {
 import {
   ToolGateway,
   PolicyEngine,
+  McpClientManager,
   createDefaultTools,
   DefaultPermissionManager,
   AutoPermissionManager,
@@ -49,7 +50,7 @@ import {
   compactAgentContext,
 } from '@yukt/core';
 import { createAgents } from '@yukt/agents';
-import { createLogger, EventBus, Message } from '@yukt/shared';
+import { createLogger, EventBus, Message, TodoItem } from '@yukt/shared';
 import type { ExecutionMode } from '@yukt/shared';
 
 export interface BootstrapOptions {
@@ -60,6 +61,8 @@ export interface BootstrapOptions {
   mode?: string;
   yes?: boolean;
   json?: boolean;
+  sandbox?: boolean;
+  sandboxImage?: string;
   maxSteps?: number;
   maxCost?: number;
   debug?: boolean;
@@ -72,6 +75,7 @@ export interface AppContext {
   sessionId: string;
   resumed: boolean;
   initialMessages: Message[];
+  initialTodos: TodoItem[];
   tracePath: string;
   options: BootstrapOptions;
   logger: AgentLogger;
@@ -80,7 +84,9 @@ export interface AppContext {
   providerRegistry: ProviderRegistry;
   modelRegistry: ModelRegistry;
   modelRouter: ModelRouter;
+  policyEngine: PolicyEngine;
   toolGateway: ToolGateway;
+  mcpManager: McpClientManager;
   safetyLayer: SafetyLayer;
   eventBus: EventBus;
   agentRuntime: AgentRuntime;
@@ -92,6 +98,7 @@ export interface AppContext {
   traceLogger: SessionTraceLogger;
   compactContext: () => Promise<CompactResult>;
   clearContext: () => void;
+  shutdown: () => Promise<void>;
   // Factory for creating a fresh AgentContext per task
   createAgentContext: (
     userRequest: string,
@@ -261,12 +268,27 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     })
   );
 
-  // ─── 6. Tool Gateway ─────────────────────────────────────────────────────
-  const policyEngine = new PolicyEngine();
+  // ─── 6. Tool Gateway & YAML Policy + MCP Client ─────────────────────────
+  const policyEngine = PolicyEngine.fromWorkspace({
+    workspaceDir: directory,
+    configDir: options.configDir,
+  });
   const toolGateway = new ToolGateway(policyEngine, safetyLayer);
   const defaultTools = createDefaultTools(policyEngine);
   for (const tool of defaultTools) {
     toolGateway.register(tool);
+  }
+
+  const mcpManager = new McpClientManager();
+  if (projectConfig.mcp.servers.length > 0) {
+    const mcpTools = await mcpManager.connectAll(projectConfig.mcp.servers, {
+      onError: (serverName, error) => {
+        logger.warn({ server: serverName, error: error.message }, 'MCP server failed to connect');
+      },
+    });
+    for (const mcpTool of mcpTools) {
+      toolGateway.register(mcpTool);
+    }
   }
 
   // ─── 7. Event Bus & Trace Logger ─────────────────────────────────────────
@@ -276,6 +298,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   let sessionId: string;
   let resumed = false;
   const conversationMessages: Message[] = [];
+  const sessionTodos: TodoItem[] = [];
   const sessionContextBuilder = new ContextBuilder(projectConfig.context.maxTokens);
   const sessionMemory = new ContextMemory();
   const completedToolCalls = new Map<string, ToolCallRecord>();
@@ -300,6 +323,9 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     if (restored) {
       resumed = true;
       conversationMessages.push(...restored.messages);
+      if (restored.todos) {
+        sessionTodos.push(...restored.todos);
+      }
       if (restored.summary) {
         sessionContextBuilder.setSummary(restored.summary);
       }
@@ -381,6 +407,9 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       mode,
       signal: controller.signal,
       limits,
+      sandbox: options.sandbox,
+      sandboxImage: options.sandboxImage,
+      todos: sessionTodos,
       messages: conversationMessages,
       permissions: permissionManager,
       logger,
@@ -483,6 +512,9 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       mode,
       signal,
       limits,
+      sandbox: options.sandbox,
+      sandboxImage: options.sandboxImage,
+      todos: sessionTodos,
       messages: conversationMessages,
       permissions: taskPermManager,
       logger,
@@ -493,11 +525,21 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     return agentContext;
   };
 
+  const shutdown = async (): Promise<void> => {
+    await mcpManager.closeAll();
+    try {
+      db?.close();
+    } catch {
+      // Ignore already closed DB
+    }
+  };
+
   return {
     directory,
     sessionId,
     resumed,
     initialMessages: [...conversationMessages],
+    initialTodos: [...sessionTodos],
     tracePath: traceLogger.getTracePath(),
     options,
     logger,
@@ -505,7 +547,9 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     providerRegistry,
     modelRegistry,
     modelRouter,
+    policyEngine,
     toolGateway,
+    mcpManager,
     safetyLayer,
     eventBus,
     agentRuntime,
@@ -517,6 +561,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     traceLogger,
     compactContext,
     clearContext,
+    shutdown,
     createAgentContext,
   };
 }

@@ -154,6 +154,16 @@ export class SessionTraceLogger {
           reason: event.reason,
         });
         break;
+      case 'security.injection_detected':
+        this.write({
+          timestamp: ts,
+          sessionId: event.sessionId,
+          event: 'prompt_injection',
+          toolName: event.toolName,
+          source: event.source,
+          patterns: event.patterns,
+        });
+        break;
       default:
         break;
     }

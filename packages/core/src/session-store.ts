@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Message, SessionStatus, ToolCall, TokenUsage } from '@yukt/shared';
+import { Message, SessionStatus, TodoItem, ToolCall, TokenUsage } from '@yukt/shared';
 import {
   AgentRunRepository,
   CheckpointRecord,
@@ -20,6 +20,7 @@ export interface RestoredSessionState {
   checkpoints: CheckpointRecord[];
   summary?: string;
   initialSnapshotRef?: string;
+  todos?: TodoItem[];
 }
 
 export class SessionPersistence {
@@ -76,6 +77,9 @@ export class SessionPersistence {
       typeof session.metadata?.initialSnapshotRef === 'string'
         ? session.metadata.initialSnapshotRef
         : undefined;
+    const todos = Array.isArray(session.metadata?.todos)
+      ? (session.metadata.todos as TodoItem[])
+      : undefined;
 
     return {
       session,
@@ -84,6 +88,7 @@ export class SessionPersistence {
       checkpoints,
       summary,
       initialSnapshotRef,
+      todos,
     };
   }
 

@@ -13,6 +13,7 @@ import { runModelsCommand } from './commands/models.js';
 import { runSessionsCommand } from './commands/sessions.js';
 import { runStatsCommand } from './commands/stats.js';
 import { runHeadlessCommand } from './commands/run.js';
+import { runPolicyCheckCommand } from './commands/policy.js';
 
 const program = new Command()
   .name(APP_NAME)
@@ -25,6 +26,7 @@ const program = new Command()
   .option('--free', 'Use free/local models only')
   .option('--resume [sessionId]', 'Resume a previous session (defaults to most recent)')
   .option('--mode <mode>', 'Execution mode (ask, edit, auto)', 'edit')
+  .option('--sandbox', 'Run execute_command inside an isolated Docker container (fail closed)')
   .option('--debug', 'Enable debug mode')
   .action(async (prompt, directory, options) => {
     try {
@@ -49,6 +51,7 @@ program
   .option('--model <model>', 'Model to use')
   .option('--provider <provider>', 'Provider ID to use')
   .option('--free', 'Use free/local models only')
+  .option('--sandbox', 'Run execute_command inside an isolated Docker container (fail closed)')
   .option('--max-steps <n>', 'Maximum agent iterations', (v) => Number.parseInt(v, 10))
   .option('--max-cost <usd>', 'Maximum cost budget in USD', (v) => Number.parseFloat(v))
   .option('--resume [sessionId]', 'Resume a previous session')
@@ -56,6 +59,21 @@ program
   .option('--debug', 'Enable debug logs')
   .action(async (task, options) => {
     await runHeadlessCommand(task, options);
+  });
+
+const policyCmd = program.command('policy').description('Inspect and test .yukt/policy.yaml and ~/.yukt/policy.yaml rules');
+
+policyCmd
+  .command('check')
+  .description('Explain the policy decision for a shell command or tool argument')
+  .argument('<target>', 'Command string (or path/url with --tool)')
+  .option('--tool <name>', 'Tool name (default: execute_command)', 'execute_command')
+  .option('--path <path>', 'Path argument when checking file tools')
+  .option('--url <url>', 'URL argument when checking web_fetch')
+  .option('--directory <dir>', 'Workspace directory containing .yukt/policy.yaml')
+  .option('--json', 'Output JSON')
+  .action(async (target, options) => {
+    await runPolicyCheckCommand(target, options);
   });
 
 const providerCmd = program.command('provider').description('Manage LLM providers and credentials');

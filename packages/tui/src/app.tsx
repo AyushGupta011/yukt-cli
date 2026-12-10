@@ -1,9 +1,11 @@
 import React, { useState, useCallback } from 'react';
 import { Box, useInput } from 'ink';
+import { TodoItem } from '@yukt/shared';
 import { AgentStatus } from './components/AgentPipeline.js';
 import { MessageList, Message } from './components/MessageList.js';
 import { StreamingOutput } from './components/StreamingOutput.js';
 import { ToolStatus, ToolExecution } from './components/ToolStatus.js';
+import { TodoList } from './components/TodoList.js';
 import { PermissionPrompt } from './components/PermissionPrompt.js';
 import { InputPrompt } from './components/InputPrompt.js';
 import { StatusBar } from './components/StatusBar.js';
@@ -16,6 +18,7 @@ export interface AppState {
   messages: Message[];
   agents: AgentStatus[];
   tools: ToolExecution[];
+  todos: TodoItem[];
   streamingContent: string;
   isStreaming: boolean;
   isProcessing: boolean;
@@ -37,6 +40,7 @@ export interface AppController {
   updateAgent: (name: string, status: AgentStatus['status']) => void;
   addToolExecution: (tool: ToolExecution) => void;
   updateTool: (id: string, status: ToolExecution['status'], message: string) => void;
+  setTodos: (todos: TodoItem[]) => void;
   appendStream: (chunk: string) => void;
   setStreaming: (streaming: boolean) => void;
   clearStream: () => void;
@@ -86,6 +90,7 @@ export const App: React.FC<AppProps> = ({
     messages: [],
     agents: [],
     tools: [],
+    todos: [],
     streamingContent: '',
     isStreaming: false,
     isProcessing: false,
@@ -133,6 +138,10 @@ export const App: React.FC<AppProps> = ({
         ...s,
         tools: s.tools.map(t => t.id === id ? { ...t, status, message } : t)
       }));
+    }, []),
+
+    setTodos: useCallback((todos) => {
+      setState(s => ({ ...s, todos }));
     }, []),
 
     appendStream: useCallback((chunk) => {
@@ -265,9 +274,12 @@ export const App: React.FC<AppProps> = ({
 
             <ToolStatus tools={state.tools} />
 
+            <TodoList todos={state.todos} />
+
             {state.permissionRequest && (
               <PermissionPrompt
                 command={state.permissionRequest.command}
+                toolName={state.permissionRequest.toolName}
                 onAllowOnce={() => handlePermissionResponse('allow')}
                 onAllowSession={() => handlePermissionResponse('allow_session')}
                 onDeny={() => handlePermissionResponse('deny')}

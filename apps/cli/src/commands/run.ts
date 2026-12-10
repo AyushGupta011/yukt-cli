@@ -10,6 +10,7 @@ export interface HeadlessRunOptions {
   resume?: string | boolean;
   mode?: string;
   yes?: boolean;
+  sandbox?: boolean;
   maxSteps?: number;
   maxCost?: number;
   json?: boolean;
@@ -138,7 +139,7 @@ export async function executeHeadlessRun(
   } finally {
     process.removeListener('SIGINT', onSigInt);
     process.removeListener('SIGTERM', onSigTerm);
-    app.db?.close();
+    await app.shutdown();
   }
 }
 

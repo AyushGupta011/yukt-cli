@@ -10,6 +10,7 @@ export interface OneShotOptions {
   free?: boolean;
   resume?: string | boolean;
   mode?: string;
+  sandbox?: boolean;
   debug?: boolean;
   directory?: string;
 }
@@ -111,7 +112,7 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
       console.log(`Files changed: ${result.filesChanged.join(', ')}`);
     }
 
-    appContext.db?.close();
+    await appContext.shutdown();
     process.exit(0);
   } catch (err: unknown) {
     const isCancel = (err instanceof Error && err.name === 'CancellationError') || controller.signal.aborted;

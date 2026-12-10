@@ -1,5 +1,5 @@
 // The requested types for @yukt/core
-import { Message, AgentResult, ExecutionMode, YuktEvent, ModelInfo, YuktLogger } from '@yukt/shared';
+import { Message, AgentResult, ExecutionMode, YuktEvent, ModelInfo, TodoItem, YuktLogger } from '@yukt/shared';
 import { LLMProvider, ModelRouter } from '@yukt/models';
 import { ToolGateway, PermissionManager } from '@yukt/tools';
 import { SafetyLayer } from '@yukt/safety';
@@ -44,6 +44,10 @@ export interface AgentContext {
   mode: ExecutionMode;
   signal: AbortSignal;
   limits: LimitsConfig;
+  sandbox?: boolean;
+  sandboxImage?: string;
+  todos?: TodoItem[];
+  injectionTainted?: boolean;
   messages: Message[];
   permissions: PermissionManager;
   logger: AgentLogger;
