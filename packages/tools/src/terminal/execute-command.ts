@@ -57,9 +57,13 @@ export const executeCommandTool = (policyEngine: PolicyEngine): Tool => ({
         
         proc.on('close', (code) => {
           clearTimeout(timeoutId);
+          const combinedOutput =
+            stdout && stderr
+              ? `${stdout.endsWith('\n') ? stdout : `${stdout}\n`}${stderr}`
+              : stdout || stderr;
           resolve({
             success: code === 0,
-            output: stdout || stderr,
+            output: combinedOutput,
             error: code !== 0 ? `Command exited with code ${code}` : undefined,
             durationMs: Date.now() - startTime,
             metadata: { exitCode: code }
@@ -71,8 +75,9 @@ export const executeCommandTool = (policyEngine: PolicyEngine): Tool => ({
           resolve({ success: false, output: '', error: `Command error: ${err.message}`, durationMs: Date.now() - startTime });
         });
       });
-    } catch (err: any) {
-      return { success: false, output: '', error: `Failed to execute command: ${err.message}`, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, output: '', error: `Failed to execute command: ${msg}`, durationMs: Date.now() - startTime };
     }
   }
 });

@@ -1,6 +1,16 @@
-import { describe, it, expect, vi } from 'vitest';
-import { ToolGateway, PolicyEngine } from '@yukt/tools';
-import { AutoPermissionManager } from '@yukt/tools';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import * as fs from 'fs';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  ToolGateway,
+  PolicyEngine,
+  AutoPermissionManager,
+  editFileTool,
+  writeFileTool,
+  executeCommandTool,
+} from '@yukt/tools';
 import { z } from 'zod';
 import type { Tool, ToolContext } from '@yukt/tools';
 import type { ToolResult, RiskLevel } from '@yukt/shared';
@@ -16,7 +26,13 @@ function makeContext(overrides: Partial<ToolContext> = {}): ToolContext {
   };
 }
 
-function makeTool(name: string, risk: RiskLevel = 'safe', requiresApproval = false): Tool {
+function makeTool(
+  name: string,
+  risk: RiskLevel = 'safe',
+  requiresApproval = false,
+  executeImpl?: Tool['execute'],
+  maxOutputBytes = 10000,
+): Tool {
   return {
     name,
     description: `${name} tool`,
@@ -28,13 +44,15 @@ function makeTool(name: string, risk: RiskLevel = 'safe', requiresApproval = fal
       networkAccess: false,
       destructive: false,
       timeoutMs: 5000,
-      maxOutputBytes: 10000,
+      maxOutputBytes,
     },
-    execute: vi.fn().mockResolvedValue({
-      success: true,
-      output: `${name} executed`,
-      durationMs: 10,
-    } satisfies ToolResult),
+    execute:
+      executeImpl ??
+      vi.fn().mockResolvedValue({
+        success: true,
+        output: `${name} executed`,
+        durationMs: 10,
+      } satisfies ToolResult),
   };
 }
 
@@ -84,5 +102,159 @@ describe('AutoPermissionManager', () => {
     const mgr = new AutoPermissionManager();
     const action = await mgr.check(makeTool('echo', 'high', true), {});
     expect(action).toBe('allow');
+  });
+});
+
+describe('edit_file and write_file (HIGH-05)', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  function makeTempWorkspace(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-tools-test-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  it('edit_file enforces uniqueness and reports match count and line hints on 0 or >1 matches', async () => {
+    const ws = makeTempWorkspace();
+    const filePath = path.join(ws, 'dup.ts');
+    await fsp.writeFile(
+      filePath,
+      ['const a = 1;', 'const target = "x";', 'const b = 2;', 'const target = "x";', 'const c = 3;'].join('\n'),
+      'utf8',
+    );
+    const ctx = makeContext({ workspaceDir: ws });
+
+    const missing = await editFileTool.execute(
+      { path: 'dup.ts', edits: [{ oldText: 'not present', newText: 'y' }] },
+      ctx,
+    );
+    expect(missing.success).toBe(false);
+    expect(missing.error).toMatch(/0 matches|not found/i);
+
+    const nonUnique = await editFileTool.execute(
+      { path: 'dup.ts', edits: [{ oldText: 'const target = "x";', newText: 'const target = "y";' }] },
+      ctx,
+    );
+    expect(nonUnique.success).toBe(false);
+    expect(nonUnique.error).toContain('2');
+    expect(nonUnique.error).toContain('2');
+    expect(nonUnique.error).toContain('4');
+  });
+
+  it('edit_file performs $-safe replacement, atomic write, and returns a unified diff', async () => {
+    const ws = makeTempWorkspace();
+    const filePath = path.join(ws, 'price.ts');
+    await fsp.writeFile(filePath, 'const label = "OLD";\nconst next = 2;\n', 'utf8');
+    const ctx = makeContext({ workspaceDir: ws });
+
+    const res = await editFileTool.execute(
+      {
+        path: 'price.ts',
+        edits: [{ oldText: 'const label = "OLD";', newText: 'const label = "$& $1 $$ $\'";' }],
+      },
+      ctx,
+    );
+
+    expect(res.success).toBe(true);
+    const updated = await fsp.readFile(filePath, 'utf8');
+    expect(updated).toBe('const label = "$& $1 $$ $\'";\nconst next = 2;\n');
+    expect(res.output).toContain('---');
+    expect(res.output).toContain('+++');
+    expect(res.output).toContain('@@');
+    expect(res.output).toContain('-const label = "OLD";');
+    expect(res.output).toContain('+const label = "$& $1 $$ $\'";');
+  });
+
+  it('write_file returns diff/summary, refuses sensitive paths, and respects mustNotExist', async () => {
+    const ws = makeTempWorkspace();
+    const ctx = makeContext({ workspaceDir: ws });
+
+    const sensitive = await writeFileTool.execute(
+      { path: '.env.local', content: 'SECRET=123' },
+      ctx,
+    );
+    expect(sensitive.success).toBe(false);
+    expect(sensitive.error).toMatch(/sensitive/i);
+
+    const created = await writeFileTool.execute(
+      { path: 'hello.txt', content: 'line1\nline2\n', mustNotExist: true },
+      ctx,
+    );
+    expect(created.success).toBe(true);
+    expect(created.output).toContain('+line1');
+    expect(created.output).toContain('hello.txt');
+
+    const blocked = await writeFileTool.execute(
+      { path: 'hello.txt', content: 'overwrite', mustNotExist: true },
+      ctx,
+    );
+    expect(blocked.success).toBe(false);
+    expect(blocked.error).toMatch(/exists/i);
+    expect(await fsp.readFile(path.join(ws, 'hello.txt'), 'utf8')).toBe('line1\nline2\n');
+
+    const updated = await writeFileTool.execute(
+      { path: 'hello.txt', content: 'line1\nline2_changed\n' },
+      ctx,
+    );
+    expect(updated.success).toBe(true);
+    expect(updated.output).toContain('-line2');
+    expect(updated.output).toContain('+line2_changed');
+  });
+});
+
+describe('ToolGateway output truncation & error propagation (HIGH-06)', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it('enforces ToolPolicy.maxOutputBytes with [truncated N bytes] marker', async () => {
+    const policyEngine = new PolicyEngine();
+    const gateway = new ToolGateway(policyEngine);
+    const bigTool = makeTool(
+      'big_out',
+      'safe',
+      false,
+      async () => ({
+        success: true,
+        output: 'A'.repeat(250),
+        durationMs: 1,
+      }),
+      80,
+    );
+    gateway.register(bigTool);
+
+    const result = await gateway.execute('big_out', { input: 'go' }, makeContext());
+    expect(result.success).toBe(true);
+    expect(Buffer.byteLength(result.output, 'utf8')).toBeLessThanOrEqual(80);
+    expect(result.output).toMatch(/\[truncated \d+ bytes\]/);
+  });
+
+  it('execute_command preserves both stdout and stderr along with exit-code error', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-cmd-err-'));
+    tempDirs.push(ws);
+    const policyEngine = new PolicyEngine();
+    const tool = executeCommandTool(policyEngine);
+
+    const res = await tool.execute(
+      {
+        command: `node -e "console.log('STDOUT_LINE'); console.error('STDERR_LINE'); process.exit(3);"`,
+      },
+      makeContext({ workspaceDir: ws }),
+    );
+
+    expect(res.success).toBe(false);
+    expect(res.output).toContain('STDOUT_LINE');
+    expect(res.output).toContain('STDERR_LINE');
+    expect(res.error).toContain('3');
   });
 });

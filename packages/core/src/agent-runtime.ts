@@ -491,9 +491,16 @@ export class AgentRuntime {
           logger: context.logger as any
         });
 
-        const rawResultContent = result.output || result.error || '';
-        const resultContent = context.safety.validateOutput(rawResultContent);
+        const safeOutput = result.output ? context.safety.validateOutput(result.output) : '';
         const sanitizedError = result.error ? context.safety.validateOutput(result.error) : undefined;
+        let resultContent: string;
+        if (result.success) {
+          resultContent = safeOutput;
+        } else if (safeOutput && sanitizedError) {
+          resultContent = `${safeOutput.endsWith('\n') ? safeOutput : `${safeOutput}\n`}[error] ${sanitizedError}`;
+        } else {
+          resultContent = sanitizedError || safeOutput || 'Tool execution failed.';
+        }
 
         // Track file changes in task state
         if (['write_file', 'edit_file', 'create_file'].includes(toolName)) {
@@ -512,7 +519,7 @@ export class AgentRuntime {
             type: 'tool.completed',
             sessionId: context.sessionId,
             toolName,
-            result: { ...result, output: resultContent, error: sanitizedError },
+            result: { ...result, output: safeOutput, error: sanitizedError },
             timestamp: new Date()
           });
         } else {
