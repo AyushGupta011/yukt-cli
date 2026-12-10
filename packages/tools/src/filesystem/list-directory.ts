@@ -3,7 +3,7 @@ import * as fs from 'fs/promises';
 import * as pathMod from 'path';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
-import { resolveSafePath, isIgnoredPath } from './path-security.js';
+import { resolveSafePath, isIgnoredPath, isPathWithinWorkspace, isSensitiveFile } from './path-security.js';
 
 export const ListDirectoryInput = z.object({
   path: z.string(),
@@ -37,6 +37,8 @@ export const listDirectoryTool: Tool = {
         const entries = await fs.readdir(dir, { withFileTypes: true });
         for (const entry of entries) {
           const fullPath = pathMod.join(dir, entry.name);
+          if (!isPathWithinWorkspace(fullPath, context.workspaceDir)) continue;
+          if (isSensitiveFile(fullPath)) continue;
           const relPath = pathMod.relative(context.workspaceDir, fullPath);
           if (isIgnoredPath(relPath)) continue;
           results.push(relPath + (entry.isDirectory() ? '/' : ''));

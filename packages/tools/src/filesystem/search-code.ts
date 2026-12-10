@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import * as pathMod from 'path';
 import { spawn } from 'child_process';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
-import { resolveSafePath } from './path-security.js';
+import { isSensitiveFile, resolveSafePath } from './path-security.js';
 
 export const SearchCodeInput = z.object({
   query: z.string(),
@@ -54,7 +55,14 @@ export const searchCodeTool: Tool = {
             resolve({ success: false, output: '', error: stderr || 'No matches found.', durationMs: Date.now() - startTime });
             return;
           }
-          const lines = stdout.split('\n').filter(Boolean).slice(0, maxResults);
+          const lines = stdout
+            .split('\n')
+            .filter(Boolean)
+            .filter((line) => {
+              const filePart = line.split(':')[0] ?? '';
+              return !isSensitiveFile(pathMod.resolve(safePath, filePart));
+            })
+            .slice(0, maxResults);
           resolve({ success: true, output: lines.join('\n'), durationMs: Date.now() - startTime });
         });
       });
