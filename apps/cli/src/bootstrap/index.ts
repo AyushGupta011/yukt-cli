@@ -8,6 +8,8 @@ import {
   OpenAIProvider,
   GroqProvider,
   OllamaProvider,
+  NvidiaProvider,
+  GenericOpenAIProvider,
   ModelRegistry,
   ProviderRegistry,
   ModelRouter,
@@ -39,11 +41,13 @@ import type { ExecutionMode } from '@yukt/shared';
 
 export interface BootstrapOptions {
   model?: string;
+  provider?: string;
   free?: boolean;
   resume?: string;
   mode?: string;
   debug?: boolean;
   directory?: string;
+  configDir?: string;
 }
 
 export interface AppContext {
@@ -75,17 +79,17 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   const directory = options.directory || process.cwd();
 
   // ─── 1. Config ───────────────────────────────────────────────────────────
-  const configManager = await ConfigManager.create();
+  const configManager = await ConfigManager.create(options.configDir);
   const projectConfig = await configManager.loadProjectConfig(directory);
   const limits = configManager.getLimits();
   const mode = (options.mode || configManager.getMode() || 'edit') as ExecutionMode;
 
-  const credentials = new FileCredentialStore();
+  const credentials = new FileCredentialStore(options.configDir);
 
   // ─── 2. Storage / SQLite ─────────────────────────────────────────────────
   let db: Database | undefined;
   try {
-    db = new Database(getSessionsDbPath());
+    db = new Database(getSessionsDbPath(options.configDir));
     db.initialize();
   } catch (err) {
     // Storage init failing should not prevent operation (db might be locked)
@@ -127,6 +131,13 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     providerRegistry.register(provider);
   }
 
+  const nvidiaKey = getKey('NVIDIA_API_KEY', 'nvidia');
+  if (nvidiaKey) {
+    const provider = new NvidiaProvider(nvidiaKey);
+    await provider.initialize();
+    providerRegistry.register(provider);
+  }
+
   // Ollama is always available (local, no key needed)
   try {
     const ollamaBaseUrl = process.env.OLLAMA_URL || 'http://localhost:11434';
@@ -157,9 +168,16 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
         case 'openai': provider = new OpenAIProvider(apiKey || ''); break;
         case 'gemini': provider = new GeminiProvider(apiKey || ''); break;
         case 'groq': provider = new GroqProvider(apiKey || ''); break;
+        case 'nvidia': provider = new NvidiaProvider(apiKey || '', pc.baseUrl); break;
+        case 'openai-compatible':
+          if (!pc.baseUrl) continue;
+          provider = new GenericOpenAIProvider(pc.id, pc.name, pc.baseUrl, apiKey || '');
+          break;
         case 'ollama': provider = new OllamaProvider(pc.baseUrl || 'http://localhost:11434'); break;
         default: continue;
       }
+      provider.id = pc.id;
+      provider.name = pc.name || provider.name;
       await provider.initialize();
       if (await provider.isAvailable()) {
         providerRegistry.register(provider);
@@ -230,6 +248,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       requiresTools: true,
       requiresStreaming: true,
       requiresVision: false,
+      preferredProvider: options.provider,
       preferredModel: options.model,
       freeMode: options.free || false,
     });

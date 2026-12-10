@@ -12,8 +12,8 @@ export class FileCredentialStore implements CredentialStore {
   private data: Record<string, string> = {};
   private path: string;
 
-  constructor() {
-    this.path = getCredentialsPath();
+  constructor(configDir?: string) {
+    this.path = getCredentialsPath(configDir);
     this.load();
   }
 
@@ -22,7 +22,7 @@ export class FileCredentialStore implements CredentialStore {
       try {
         const raw = fs.readFileSync(this.path, 'utf8');
         this.data = JSON.parse(raw);
-      } catch (err) {
+      } catch (_err) {
         this.data = {};
       }
     }

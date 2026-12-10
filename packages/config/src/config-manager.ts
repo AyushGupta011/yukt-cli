@@ -6,21 +6,23 @@ import { getConfigPath, ensureConfigDirs } from './paths.js';
 
 export class ConfigManager {
   private config: YuktConfig;
+  private configDir?: string;
 
-  private constructor(config: YuktConfig) {
+  private constructor(config: YuktConfig, configDir?: string) {
     this.config = config;
+    this.configDir = configDir;
   }
 
-  static async create(): Promise<ConfigManager> {
-    await ensureConfigDirs();
-    const configPath = getConfigPath();
+  static async create(configDir?: string): Promise<ConfigManager> {
+    await ensureConfigDirs(configDir);
+    const configPath = getConfigPath(configDir);
     let config: YuktConfig;
 
     if (await fs.pathExists(configPath)) {
       try {
         const raw = await fs.readJson(configPath);
         config = YuktConfigSchema.parse(raw);
-      } catch (err) {
+      } catch (_err) {
         config = YuktConfigSchema.parse({});
       }
     } else {
@@ -28,7 +30,7 @@ export class ConfigManager {
       await fs.writeJson(configPath, config, { spaces: 2 });
     }
 
-    return new ConfigManager(config);
+    return new ConfigManager(config, configDir);
   }
 
   getConfig(): YuktConfig {
@@ -76,7 +78,7 @@ export class ConfigManager {
   }
 
   async save(): Promise<void> {
-    const configPath = getConfigPath();
+    const configPath = getConfigPath(this.configDir);
     await fs.writeJson(configPath, this.config, { spaces: 2 });
   }
 
