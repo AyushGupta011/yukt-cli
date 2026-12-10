@@ -1,10 +1,14 @@
 // The requested types for @yukt/core
-import { Message, AgentResult, ExecutionMode, YuktEvent, ModelInfo } from '@yukt/shared';
+import { Message, AgentResult, ExecutionMode, YuktEvent, ModelInfo, YuktLogger } from '@yukt/shared';
 import { LLMProvider, ModelRouter } from '@yukt/models';
 import { ToolGateway, PermissionManager } from '@yukt/tools';
 import { SafetyLayer } from '@yukt/safety';
 import { ContextMemory, ContextBuilder } from '@yukt/context';
-import { LimitsConfig } from '@yukt/config';
+import { LimitsConfig, ModelPricingEntry } from '@yukt/config';
+import { ToolCallRecord } from '@yukt/storage';
+import type { SessionPersistence } from './session-store.js';
+import type { WorkspaceSnapshotManager } from './snapshot-manager.js';
+import type { SessionTraceLogger } from './trace-logger.js';
 
 export interface ContextCompactionConfig {
   maxTokens?: number;
@@ -13,8 +17,11 @@ export interface ContextCompactionConfig {
   summaryModel?: string;
 }
 
+export type AgentLogger = YuktLogger;
+
 export interface AgentContext {
   sessionId: string;
+  agentRunId?: string;
   userRequest: string;
   taskState: TaskState;
   workspace: string;
@@ -26,6 +33,11 @@ export interface AgentContext {
   fallbackProviders?: string[];
   summaryProvider?: LLMProvider;
   contextConfig?: ContextCompactionConfig;
+  pricing?: Record<string, ModelPricingEntry>;
+  persistence?: SessionPersistence;
+  snapshotManager?: WorkspaceSnapshotManager;
+  traceLogger?: SessionTraceLogger;
+  completedToolCalls?: Map<string, ToolCallRecord>;
   safety: SafetyLayer;
   memory: ContextMemory;
   contextBuilder: ContextBuilder;
@@ -34,7 +46,7 @@ export interface AgentContext {
   limits: LimitsConfig;
   messages: Message[];
   permissions: PermissionManager;
-  logger: Console;
+  logger: AgentLogger;
   onEvent: (event: YuktEvent) => void;
   onStream: (content: string) => void;
 }

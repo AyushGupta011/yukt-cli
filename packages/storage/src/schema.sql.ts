@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   output TEXT,
   tokens_input INT,
   tokens_output INT,
+  steps INT DEFAULT 0,
+  cost_usd REAL,
   duration_ms INT,
   created_at TEXT NOT NULL,
   FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
@@ -66,6 +68,8 @@ CREATE TABLE IF NOT EXISTS model_usage (
   model TEXT NOT NULL,
   input_tokens INT NOT NULL,
   output_tokens INT NOT NULL,
+  cost_usd REAL,
+  cost_known INT DEFAULT 1,
   latency_ms INT NOT NULL,
   created_at TEXT NOT NULL,
   FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
