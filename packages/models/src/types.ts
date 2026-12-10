@@ -1,6 +1,6 @@
-import { ModelInfo, TokenUsage, Message, ToolCall } from '@yukt/shared';
+import { CostTier, ModelInfo, TokenUsage, Message, ToolCall } from '@yukt/shared';
 
-export type CostTier = 'free' | 'local' | 'low' | 'medium' | 'high';
+export type { CostTier };
 
 export interface ModelCapabilities {
   supportsTools: boolean;

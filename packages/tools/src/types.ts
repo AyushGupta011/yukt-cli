@@ -1,12 +1,17 @@
 import { ZodSchema } from 'zod';
-import { ToolResult, ToolPolicy } from '@yukt/shared';
+import { ToolResult, ToolPolicy, YuktLogger } from '@yukt/shared';
 
 export interface ToolContext {
   workspaceDir: string;
   sessionId: string;
   signal?: AbortSignal;
   permissions: PermissionManager;
-  logger: import('pino').Logger;
+  logger: YuktLogger;
+  onPolicyDecision?: (info: {
+    toolName: string;
+    decision: 'allow' | 'ask' | 'deny' | 'block';
+    reason?: string;
+  }) => void;
 }
 
 export interface Tool {

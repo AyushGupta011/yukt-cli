@@ -121,7 +121,9 @@ export class ToolGateway {
       // 1. PolicyEngine evaluation (including custom rules, git_push/git_commit, command policy)
       const evaluated = this.policyEngine.evaluateWithReason(tool, parsedInput, context.workspaceDir);
       let decision: PolicyDecision = evaluated.decision;
+      let decisionReason: string | undefined = evaluated.reason;
       if (decision === 'block' || decision === 'deny') {
+        context.onPolicyDecision?.({ toolName: tool.name, decision, reason: decisionReason });
         const msg = evaluated.reason
           ? `Execution blocked by policy engine (${decision}): ${evaluated.reason}`
           : `Execution blocked by policy engine: ${decision}`;
@@ -133,6 +135,11 @@ export class ToolGateway {
         if (typeof inputObj.path === 'string') {
           const pathCheck = this.safety.validatePath(inputObj.path, context.workspaceDir);
           if (!pathCheck.allowed || pathCheck.action === 'block' || pathCheck.action === 'deny') {
+            context.onPolicyDecision?.({
+              toolName: tool.name,
+              decision: pathCheck.action,
+              reason: pathCheck.reason,
+            });
             return {
               success: false,
               output: '',
@@ -144,6 +151,11 @@ export class ToolGateway {
         if (typeof inputObj.cwd === 'string') {
           const cwdCheck = this.safety.validatePath(inputObj.cwd, context.workspaceDir);
           if (!cwdCheck.allowed || cwdCheck.action === 'block' || cwdCheck.action === 'deny') {
+            context.onPolicyDecision?.({
+              toolName: tool.name,
+              decision: cwdCheck.action,
+              reason: cwdCheck.reason,
+            });
             return {
               success: false,
               output: '',
@@ -155,6 +167,11 @@ export class ToolGateway {
         if (tool.name === 'execute_command' && typeof inputObj.command === 'string') {
           const cmdCheck = this.safety.validateCommand(inputObj.command, context.workspaceDir);
           if (!cmdCheck.allowed || cmdCheck.action === 'block' || cmdCheck.action === 'deny') {
+            context.onPolicyDecision?.({
+              toolName: tool.name,
+              decision: cmdCheck.action,
+              reason: cmdCheck.reason,
+            });
             return {
               success: false,
               output: '',
@@ -164,15 +181,23 @@ export class ToolGateway {
           }
           if (cmdCheck.action === 'ask') {
             decision = 'ask';
+            decisionReason = cmdCheck.reason || decisionReason;
           }
         }
       }
+
+      context.onPolicyDecision?.({ toolName: tool.name, decision, reason: decisionReason });
 
       // 3. User / mode permission check
       let permissionAction: PermissionAction = 'allow';
       if (decision === 'ask') {
         permissionAction = await context.permissions.check(tool, parsedInput);
         if (permissionAction === 'deny' || permissionAction === 'block') {
+          context.onPolicyDecision?.({
+            toolName: tool.name,
+            decision: permissionAction,
+            reason: 'User denied permission',
+          });
           return {
             success: false,
             output: '',

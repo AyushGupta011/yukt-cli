@@ -1,4 +1,4 @@
-import { ModelInfo, TokenUsage, ToolCall } from '@yukt/shared';
+import { CostTier, ModelInfo, TokenUsage, ToolCall } from '@yukt/shared';
 import {
   CancellationError,
   GenerateRequest,
@@ -30,6 +30,7 @@ export interface FakeModelOptions {
   id?: string;
   name?: string;
   modelId?: string;
+  costTier?: CostTier;
   responses?: FakeResponse[];
   /** 1-based call index -> scripted failure to inject on that call. */
   failures?: Record<number, FakeFailure>;
@@ -61,6 +62,7 @@ export class FakeModel implements LLMProvider {
   id: string;
   name: string;
   private modelId: string;
+  private costTier: CostTier;
   private responses: FakeResponse[];
   private failures: Map<number, FakeFailure>;
   private defaultUsage: TokenUsage;
@@ -76,6 +78,7 @@ export class FakeModel implements LLMProvider {
     this.id = options.id ?? 'fake';
     this.name = options.name ?? 'Fake Model';
     this.modelId = options.modelId ?? 'fake-model';
+    this.costTier = options.costTier ?? 'free';
     this.responses = options.responses ?? [];
     this.failures = new Map(
       Object.entries(options.failures ?? {}).map(([k, v]) => [Number(k), v]),
@@ -110,7 +113,7 @@ export class FakeModel implements LLMProvider {
       supportsStreaming: this.capabilities.supportsStreaming,
       supportsVision: this.capabilities.supportsVision,
       supportsReasoning: this.capabilities.supportsReasoning,
-      costTier: 'free',
+      costTier: this.costTier,
     };
   }
 

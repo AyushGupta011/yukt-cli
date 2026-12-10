@@ -1,4 +1,21 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { CancellationError, ProviderError } from './types.js';
+
+export interface RetryObserverInfo {
+  providerId: string;
+  attempt: number;
+  delayMs: number;
+  reason: string;
+}
+
+const retryObserverStorage = new AsyncLocalStorage<(info: RetryObserverInfo) => void>();
+
+export function runWithRetryObserver<T>(
+  observer: (info: RetryObserverInfo) => void,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return retryObserverStorage.run(observer, fn);
+}
 
 export interface HttpTransportOptions {
   maxRetries?: number;
@@ -182,6 +199,12 @@ export async function fetchWithRetry(
         retryAfterMs,
       );
       onRetry?.({ attempt: attempt + 1, delayMs, reason: `HTTP ${response.status}` });
+      retryObserverStorage.getStore()?.({
+        providerId,
+        attempt: attempt + 1,
+        delayMs,
+        reason: `HTTP ${response.status}`,
+      });
       await abortableSleep(delayMs, callerSignal);
     } catch (error: unknown) {
       if (callerSignal?.aborted || error instanceof CancellationError) {
@@ -202,6 +225,12 @@ export async function fetchWithRetry(
         }
         const delayMs = computeBackoffMs(attempt, baseDelayMs, maxDelayMs, jitterRatio, randomFn);
         onRetry?.({ attempt: attempt + 1, delayMs, reason: error.message });
+        retryObserverStorage.getStore()?.({
+          providerId,
+          attempt: attempt + 1,
+          delayMs,
+          reason: error.message,
+        });
         await abortableSleep(delayMs, callerSignal);
         continue;
       }
@@ -217,6 +246,12 @@ export async function fetchWithRetry(
 
       const delayMs = computeBackoffMs(attempt, baseDelayMs, maxDelayMs, jitterRatio, randomFn);
       onRetry?.({ attempt: attempt + 1, delayMs, reason: message });
+      retryObserverStorage.getStore()?.({
+        providerId,
+        attempt: attempt + 1,
+        delayMs,
+        reason: message,
+      });
       await abortableSleep(delayMs, callerSignal);
     } finally {
       if (timeoutTimer !== undefined) {

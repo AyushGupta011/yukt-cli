@@ -4,6 +4,7 @@ type AnyEventListener = (event: never) => void;
 
 export class EventBus {
   private listeners: Map<string, Set<AnyEventListener>> = new Map();
+  private anyListeners: Set<(event: YuktEvent) => void> = new Set();
 
   on<T extends YuktEvent['type']>(
     type: T,
@@ -20,6 +21,13 @@ export class EventBus {
     };
   }
 
+  onAny(listener: (event: YuktEvent) => void): () => void {
+    this.anyListeners.add(listener);
+    return () => {
+      this.anyListeners.delete(listener);
+    };
+  }
+
   emit(event: YuktEvent): void {
     const typeListeners = this.listeners.get(event.type);
     if (typeListeners) {
@@ -31,9 +39,17 @@ export class EventBus {
         }
       }
     }
+    for (const listener of this.anyListeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.error(`Error in wildcard event listener for ${event.type}:`, err);
+      }
+    }
   }
 
   removeAllListeners(): void {
     this.listeners.clear();
+    this.anyListeners.clear();
   }
 }

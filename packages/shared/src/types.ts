@@ -1,6 +1,18 @@
 export interface AgentInfo { id: string; name: string; description: string; }
 export type AgentStatus = 'idle' | 'running' | 'completed' | 'failed' | 'cancelled' | 'budget_exceeded';
-export interface AgentResult { agentId: string; status: AgentStatus; output: string; filesChanged: string[]; toolCalls: number; tokensUsed: TokenUsage; durationMs: number; error?: string; }
+export interface AgentResult {
+  agentId: string;
+  status: AgentStatus;
+  output: string;
+  filesChanged: string[];
+  toolCalls: number;
+  steps?: number;
+  tokensUsed: TokenUsage;
+  costUsd?: number | null;
+  costKnown?: boolean;
+  durationMs: number;
+  error?: string;
+}
 
 export interface TokenUsage { inputTokens: number; outputTokens: number; totalTokens: number; }
 
@@ -28,13 +40,17 @@ export type YuktEvent =
   | { type: 'agent.completed'; sessionId: string; agentId: string; result: AgentResult; timestamp: Date }
   | { type: 'agent.failed'; sessionId: string; agentId: string; error: string; timestamp: Date }
   | { type: 'model.request.started'; sessionId: string; provider: string; model: string; timestamp: Date }
-  | { type: 'model.request.completed'; sessionId: string; provider: string; model: string; tokens: TokenUsage; latencyMs: number; timestamp: Date }
+  | { type: 'model.request.completed'; sessionId: string; provider: string; model: string; tokens: TokenUsage; latencyMs: number; costUsd?: number | null; costKnown?: boolean; timestamp: Date }
   | { type: 'model.request.failed'; sessionId: string; provider: string; model: string; error: string; timestamp: Date }
+  | { type: 'model.fallback'; sessionId: string; fromProvider: string; fromModel: string; toProvider: string; toModel: string; reason: string; timestamp: Date }
+  | { type: 'retry.attempted'; sessionId: string; provider: string; attempt: number; delayMs: number; reason: string; timestamp: Date }
   | { type: 'model.stream.delta'; sessionId: string; content: string; timestamp: Date }
-  | { type: 'tool.requested'; sessionId: string; toolName: string; timestamp: Date }
-  | { type: 'tool.started'; sessionId: string; toolName: string; timestamp: Date }
-  | { type: 'tool.completed'; sessionId: string; toolName: string; result: ToolResult; timestamp: Date }
-  | { type: 'tool.failed'; sessionId: string; toolName: string; error: string; timestamp: Date }
+  | { type: 'tool.requested'; sessionId: string; toolName: string; toolCallId?: string; timestamp: Date }
+  | { type: 'tool.started'; sessionId: string; toolName: string; toolCallId?: string; timestamp: Date }
+  | { type: 'tool.completed'; sessionId: string; toolName: string; toolCallId?: string; result: ToolResult; timestamp: Date }
+  | { type: 'tool.failed'; sessionId: string; toolName: string; toolCallId?: string; error: string; timestamp: Date }
+  | { type: 'policy.decision'; sessionId: string; toolName: string; decision: 'allow' | 'ask' | 'deny' | 'block'; reason?: string; timestamp: Date }
+  | { type: 'budget.event'; sessionId: string; limitName?: string; exceeded: boolean; message: string; costUsd?: number; tokensUsed?: number; timestamp: Date }
   | { type: 'permission.requested'; sessionId: string; toolName: string; action: string; timestamp: Date }
   | { type: 'permission.granted'; sessionId: string; toolName: string; timestamp: Date }
   | { type: 'permission.denied'; sessionId: string; toolName: string; timestamp: Date }

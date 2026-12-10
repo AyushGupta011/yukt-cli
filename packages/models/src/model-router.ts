@@ -41,6 +41,7 @@ const COST_RANK: Record<CostTier, number> = {
   low: 2,
   medium: 3,
   high: 4,
+  unknown: 5,
 };
 
 function matchesPreferences(model: ModelInfo, preferences: Partial<RoutingContext>): boolean {

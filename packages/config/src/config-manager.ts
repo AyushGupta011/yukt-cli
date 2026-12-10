@@ -95,6 +95,7 @@ export class ConfigManager {
           limits: { ...this.config.limits, ...projectConfig.limits },
           context: { ...this.config.context, ...projectConfig.context },
           permissions: { ...this.config.permissions, ...projectConfig.permissions },
+          pricing: { ...this.config.pricing, ...projectConfig.pricing },
           mcp: { ...this.config.mcp, ...projectConfig.mcp }
         };
       } catch (_err) {

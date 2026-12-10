@@ -33,8 +33,18 @@ export function getSessionsDbPath(configDir?: string): string {
   return path.join(getConfigDir(configDir), 'sessions.db');
 }
 
+export function getBackupsDir(configDir?: string): string {
+  return path.join(getConfigDir(configDir), 'backups');
+}
+
+export function getSessionTracePath(sessionId: string, configDir?: string): string {
+  const safeId = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return path.join(getLogsDir(configDir), `${safeId}.jsonl`);
+}
+
 export async function ensureConfigDirs(configDir?: string): Promise<void> {
   await fs.ensureDir(getConfigDir(configDir));
   await fs.ensureDir(getLogsDir(configDir));
   await fs.ensureDir(getCacheDir(configDir));
+  await fs.ensureDir(getBackupsDir(configDir));
 }

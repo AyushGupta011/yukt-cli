@@ -33,6 +33,11 @@ export const ProviderConfigSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+export const ModelPricingEntrySchema = z.object({
+  inputPer1M: z.number().nonnegative(),
+  outputPer1M: z.number().nonnegative(),
+});
+
 export const YuktConfigSchema = z.object({
   defaultModel: z.string().optional(),
   mode: z.enum(['ask', 'edit', 'auto']).default('edit'),
@@ -40,6 +45,7 @@ export const YuktConfigSchema = z.object({
   context: ContextConfigSchema.default({}),
   permissions: PermissionsConfigSchema.default({}),
   providers: z.array(ProviderConfigSchema).default([]),
+  pricing: z.record(ModelPricingEntrySchema).default({}),
   mcp: z.object({
     servers: z.array(
       z.object({
@@ -56,3 +62,4 @@ export const YuktConfigSchema = z.object({
 export type YuktConfig = z.infer<typeof YuktConfigSchema>;
 export type LimitsConfig = z.infer<typeof LimitsSchema>;
 export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
+export type ModelPricingEntry = z.infer<typeof ModelPricingEntrySchema>;
