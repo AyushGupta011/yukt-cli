@@ -30,6 +30,7 @@ import {
   SecretDetector,
   WorkspaceGuard,
 } from '../../packages/safety/src/index.js';
+import { createTestRuntime, TestRuntime } from '../helpers/test-runtime.js';
 
 function makeToolContext(workspaceDir: string): ToolContext {
   return {
@@ -54,7 +55,7 @@ describe('Phase 1B security and core-loop hardening', () => {
 
   afterEach(() => {
     for (const dir of tempDirs.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -342,8 +343,81 @@ describe('Phase 1B security and core-loop hardening', () => {
   });
 
   describe('AgentRuntime budgets, streaming, and cancellation', () => {
-    it.todo('enforces step (maxAgentIterations / maxToolCalls) budget in AgentRuntime');
-    it.todo('enforces token budget in AgentRuntime');
+    let harness: TestRuntime | undefined;
+
+    afterEach(() => {
+      harness?.cleanup();
+      harness = undefined;
+    });
+
+    it('enforces step (maxAgentIterations / maxToolCalls) budget in AgentRuntime', async () => {
+      // 1. maxAgentIterations enforcement (should stop after 2 iterations, NOT 2*7=14)
+      harness = createTestRuntime({
+        workspaceFiles: { 'a.txt': 'hello' },
+        limits: { maxAgentIterations: 2, maxToolCalls: 100 },
+        budgetLimits: { maxAgentIterations: 2, maxToolCalls: 100 },
+        fakeModel: {
+          responses: [
+            { toolCalls: [{ id: 'tc1', name: 'read_file', arguments: { path: 'a.txt' } }] },
+            { toolCalls: [{ id: 'tc2', name: 'read_file', arguments: { path: 'a.txt' } }] },
+            { toolCalls: [{ id: 'tc3', name: 'read_file', arguments: { path: 'a.txt' } }] },
+            { content: 'Should never reach here' },
+          ],
+        },
+      });
+
+      const iterRes = await harness.run('Loop forever');
+      expect(iterRes.status).toBe('budget_exceeded');
+      expect(iterRes.error?.toLowerCase()).toMatch(/iteration|budget/);
+      expect(harness.fakeModel.getCallCount()).toBe(2);
+      harness.cleanup();
+
+      // 2. maxToolCalls enforcement
+      harness = createTestRuntime({
+        workspaceFiles: { 'a.txt': 'hello' },
+        limits: { maxAgentIterations: 10, maxToolCalls: 2 },
+        budgetLimits: { maxAgentIterations: 10, maxToolCalls: 2 },
+        fakeModel: {
+          responses: [
+            {
+              toolCalls: [
+                { id: 'tc1', name: 'read_file', arguments: { path: 'a.txt' } },
+                { id: 'tc2', name: 'read_file', arguments: { path: 'a.txt' } },
+                { id: 'tc3', name: 'read_file', arguments: { path: 'a.txt' } },
+              ],
+            },
+            { content: 'Done' },
+          ],
+        },
+      });
+
+      const toolRes = await harness.run('Too many tools');
+      expect(toolRes.status).toBe('budget_exceeded');
+      expect(toolRes.error?.toLowerCase()).toMatch(/tool|budget/);
+    });
+
+    it('enforces token budget in AgentRuntime', async () => {
+      harness = createTestRuntime({
+        workspaceFiles: { 'a.txt': 'hello' },
+        limits: { maxAgentIterations: 10, maxToolCalls: 10 },
+        budgetLimits: { maxAgentIterations: 10, maxToolCalls: 10, maxTokens: 30 },
+        fakeModel: {
+          responses: [
+            {
+              toolCalls: [{ id: 'tc1', name: 'read_file', arguments: { path: 'a.txt' } }],
+              usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 },
+            },
+            { content: 'Should be blocked by token budget' },
+          ],
+        },
+      });
+
+      const res = await harness.run('Use too many tokens');
+      expect(res.status).toBe('budget_exceeded');
+      expect(res.error?.toLowerCase()).toMatch(/token|budget/);
+      expect(harness.fakeModel.getCallCount()).toBe(1);
+    });
+
     it.todo('handles Ctrl+C / AbortSignal without orphaned tool calls');
     it.todo('assembles streaming tool-call arguments by id/index when delta chunks omit name');
   });

@@ -147,7 +147,7 @@ export function createTestRuntime(options: TestRuntimeOptions = {}): TestRuntime
   };
 
   const cleanup = (): void => {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    fs.rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   };
 
   return {

@@ -185,6 +185,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       maxToolCalls: limits.maxToolCalls,
       maxAgentIterations: limits.maxAgentIterations,
       maxTimeMs: limits.maxRuntimeSeconds * 1000,
+      maxTokens: limits.maxTokens,
+      maxCostUsd: limits.maxCostUsd,
     })
   );
 

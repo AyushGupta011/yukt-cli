@@ -1,5 +1,5 @@
 export interface AgentInfo { id: string; name: string; description: string; }
-export type AgentStatus = 'idle' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type AgentStatus = 'idle' | 'running' | 'completed' | 'failed' | 'cancelled' | 'budget_exceeded';
 export interface AgentResult { agentId: string; status: AgentStatus; output: string; filesChanged: string[]; toolCalls: number; tokensUsed: TokenUsage; durationMs: number; error?: string; }
 
 export interface TokenUsage { inputTokens: number; outputTokens: number; totalTokens: number; }

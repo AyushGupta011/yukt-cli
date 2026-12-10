@@ -1,6 +1,6 @@
 import { ToolGateway } from '@yukt/tools';
 import { ToolDefinition, GenerateRequest } from '@yukt/models';
-import { Message, AgentResult } from '@yukt/shared';
+import { BudgetExceededError, Message, AgentResult } from '@yukt/shared';
 import { AgentContext, Agent, EventBus } from './types.js';
 
 /**
@@ -84,22 +84,26 @@ export class AgentRuntime {
 
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
-    const maxIterations = context.limits.maxAgentIterations * 7; // per-agent headroom
-    let iteration = 0;
     let toolCallsCount = 0;
 
     const toolDefs = this.buildToolDefinitions();
 
     try {
-      while (iteration < maxIterations) {
+      while (true) {
         if (context.signal.aborted) {
           throw new Error('Agent execution aborted');
         }
 
-        // Check budget before each iteration
+        // Record iteration and enforce step/token/time/cost budget
+        context.safety.recordAgentIteration();
         const budgetOk = context.safety.checkBudget();
         if (!budgetOk.allowed) {
-          throw new Error(budgetOk.reason || 'Budget exceeded');
+          throw new BudgetExceededError(
+            budgetOk.reason || 'Budget exceeded',
+            'budget',
+            0,
+            0,
+          );
         }
 
         const systemPrompt = context.contextBuilder.build();
@@ -136,8 +140,14 @@ export class AgentRuntime {
           response = await context.provider.generate(request);
         }
 
-        totalInputTokens += response.usage?.inputTokens || 0;
-        totalOutputTokens += response.usage?.outputTokens || 0;
+        const iterInTokens = response.usage?.inputTokens || 0;
+        const iterOutTokens = response.usage?.outputTokens || 0;
+        totalInputTokens += iterInTokens;
+        totalOutputTokens += iterOutTokens;
+        context.safety.recordTokens({
+          promptTokens: iterInTokens,
+          completionTokens: iterOutTokens,
+        });
 
         this.eventBus.emit({
           type: 'model.request.completed',
@@ -156,10 +166,25 @@ export class AgentRuntime {
         });
 
         if (response.toolCalls && response.toolCalls.length > 0) {
+          const budgetAfterModel = context.safety.checkBudget();
+          if (!budgetAfterModel.allowed) {
+            for (const tc of response.toolCalls) {
+              context.messages.push({
+                role: 'tool',
+                toolCallId: tc.id,
+                content: `Tool execution skipped: ${budgetAfterModel.reason || 'Budget exceeded'}`,
+              });
+            }
+            throw new BudgetExceededError(
+              budgetAfterModel.reason || 'Budget exceeded',
+              'maxTokens',
+              0,
+              0,
+            );
+          }
           toolCallsCount += response.toolCalls.length;
           const toolResults = await this.executeToolCalls(response.toolCalls, context);
           context.messages.push(...toolResults);
-          iteration++;
         } else {
           // LLM returned final text — done
           const result: AgentResult = {
@@ -187,13 +212,11 @@ export class AgentRuntime {
           return result;
         }
       }
-
-      throw new Error('Max iterations reached without completion');
-
     } catch (error: any) {
+      const isBudget = error instanceof BudgetExceededError || error?.name === 'BudgetExceededError';
       const result: AgentResult = {
         agentId: agent.id,
-        status: 'failed',
+        status: isBudget ? 'budget_exceeded' : 'failed',
         error: error.message || 'Unknown error',
         output: '',
         filesChanged: [],
@@ -306,8 +329,28 @@ export class AgentRuntime {
   private async executeToolCalls(toolCalls: any[], context: AgentContext): Promise<Message[]> {
     const results: Message[] = [];
 
-    for (const call of toolCalls) {
+    for (let idx = 0; idx < toolCalls.length; idx++) {
+      const call = toolCalls[idx];
       if (context.signal.aborted) break;
+
+      context.safety.recordToolCall();
+      const toolBudget = context.safety.checkBudget();
+      if (!toolBudget.allowed) {
+        for (let j = idx; j < toolCalls.length; j++) {
+          results.push({
+            role: 'tool',
+            toolCallId: toolCalls[j].id,
+            content: `Tool execution skipped: ${toolBudget.reason || 'Budget exceeded'}`,
+          });
+        }
+        context.messages.push(...results);
+        throw new BudgetExceededError(
+          toolBudget.reason || 'Tool call budget exceeded',
+          'maxToolCalls',
+          0,
+          0,
+        );
+      }
 
       const toolName = call.name;
       const toolArgs = call.arguments || call.args || {};

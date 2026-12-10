@@ -3,7 +3,7 @@ import { OutputSafetyFilter } from './output-safety.js';
 import { CommandClassifier } from './command-classifier.js';
 import { WorkspaceGuard } from './workspace-guard.js';
 import { PromptInjectionDetector } from './prompt-injection.js';
-import { BudgetEnforcer } from './budget-enforcer.js';
+import { BudgetEnforcer, TokenUsage } from './budget-enforcer.js';
 
 export interface SafetyResult {
   allowed: boolean;
@@ -66,5 +66,29 @@ export class SafetyLayer {
       return { allowed: false, action: 'block', reason: check.message, warnings: [] };
     }
     return { allowed: true, action: 'allow', warnings: [] };
+  }
+
+  recordAgentIteration(): void {
+    this.budgetEnforcer.recordAgentIteration();
+  }
+
+  recordToolCall(): void {
+    this.budgetEnforcer.recordToolCall();
+  }
+
+  recordTokens(usage: TokenUsage): void {
+    this.budgetEnforcer.recordTokens(usage);
+  }
+
+  recordFileChange(path: string): void {
+    this.budgetEnforcer.recordFileChange(path);
+  }
+
+  recordCost(usd: number): void {
+    this.budgetEnforcer.recordCost(usd);
+  }
+
+  getBudgetUsage(): ReturnType<BudgetEnforcer['getUsage']> {
+    return this.budgetEnforcer.getUsage();
   }
 }

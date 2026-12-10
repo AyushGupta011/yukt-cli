@@ -2,11 +2,13 @@ import { z } from 'zod';
 
 export const LimitsSchema = z.object({
   maxToolCalls: z.number().int().positive().default(100),
-  maxAgentIterations: z.number().int().positive().default(3),
+  maxAgentIterations: z.number().int().positive().default(20),
   maxRuntimeSeconds: z.number().int().positive().default(1800),
   maxFilesChanged: z.number().int().positive().default(50),
   maxCommandRuntimeMs: z.number().int().positive().default(60000),
   maxNetworkRequests: z.number().int().positive().default(50),
+  maxTokens: z.number().int().positive().optional(),
+  maxCostUsd: z.number().positive().optional(),
 });
 
 export const ContextConfigSchema = z.object({
