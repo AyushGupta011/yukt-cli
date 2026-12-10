@@ -35,6 +35,7 @@ export interface TestRuntimeOptions {
     maxAgentIterations?: number;
     maxTimeMs?: number;
     maxTokens?: number;
+    maxCostUsd?: number;
   };
   workspaceFiles?: Record<string, string>;
 }
