@@ -75,7 +75,7 @@ export class RepositoryScanner {
   }
 
   private isTestFile(filename: string): boolean {
-    return /\\.test\\.|\\.spec\\.|_test\\./.test(filename) || filename.startsWith('test_');
+    return /\.test\.|\.spec\.|_test\./.test(filename) || filename.startsWith('test_');
   }
 
   private isConfigFile(filename: string): boolean {

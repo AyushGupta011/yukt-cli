@@ -29,7 +29,7 @@ export class RelevanceRanker {
       }
 
       // Query word matches in filename
-      const queryWords = lowerQuery.split(/\\s+/);
+      const queryWords = lowerQuery.split(/\s+/);
       for (const word of queryWords) {
         if (word.length > 2 && lowerPath.includes(word)) {
           score += 10;

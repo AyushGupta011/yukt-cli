@@ -2,6 +2,7 @@ import { z } from 'zod';
 import * as fsp from 'fs/promises';
 import * as pathMod from 'path';
 import { glob } from 'glob';
+import { GitIgnoreFilter } from '@yukt/context';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
 import { isPathWithinWorkspace, isSensitiveFile, resolveSafePath } from './path-security.js';
@@ -28,30 +29,6 @@ const DEFAULT_IGNORED_GLOBS = [
   '**/.yukt/**',
   '**/.aws/**',
 ];
-
-async function loadGitignoreGlobs(dir: string): Promise<string[]> {
-  try {
-    const content = await fsp.readFile(pathMod.join(dir, '.gitignore'), 'utf8');
-    const patterns: string[] = [];
-    for (const rawLine of content.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#') || line.startsWith('!')) continue;
-      const anchored = line.startsWith('/');
-      const cleaned = (anchored ? line.slice(1) : line).replace(/\/+$/, '');
-      if (!cleaned) continue;
-      if (anchored) {
-        patterns.push(cleaned, `${cleaned}/**`);
-      } else if (cleaned.includes('/')) {
-        patterns.push(cleaned, `${cleaned}/**`, `**/${cleaned}`, `**/${cleaned}/**`);
-      } else {
-        patterns.push(`**/${cleaned}`, `**/${cleaned}/**`);
-      }
-    }
-    return patterns;
-  } catch {
-    return [];
-  }
-}
 
 function buildLineMatcher(query: string, caseSensitive: boolean): (line: string) => boolean {
   if (!query) return () => false;
@@ -95,13 +72,17 @@ export const searchCodeTool: Tool = {
     const { query, path, caseSensitive, maxResults, filePattern } = SearchCodeInput.parse(input);
     try {
       const safePath = resolveSafePath(path, context.workspaceDir);
-      const rootIgnores = await loadGitignoreGlobs(context.workspaceDir);
-      const subIgnores =
-        pathMod.resolve(safePath) !== pathMod.resolve(context.workspaceDir)
-          ? await loadGitignoreGlobs(safePath)
-          : [];
 
-      const ignorePatterns = [...DEFAULT_IGNORED_GLOBS, ...rootIgnores, ...subIgnores];
+      const rootGitIgnore = new GitIgnoreFilter(context.workspaceDir);
+      await rootGitIgnore.load();
+      const subGitIgnore =
+        pathMod.resolve(safePath) !== pathMod.resolve(context.workspaceDir)
+          ? new GitIgnoreFilter(safePath)
+          : undefined;
+      if (subGitIgnore) {
+        await subGitIgnore.load();
+      }
+
       const normalizedFilePattern = filePattern
         ? filePattern.replace(/\\/g, '/')
         : '**/*';
@@ -112,7 +93,7 @@ export const searchCodeTool: Tool = {
 
       const candidateFiles = await glob(globPattern, {
         cwd: safePath,
-        ignore: ignorePatterns,
+        ignore: DEFAULT_IGNORED_GLOBS,
         nodir: true,
         dot: true,
       });
@@ -126,6 +107,8 @@ export const searchCodeTool: Tool = {
         const fullPath = pathMod.join(safePath, rel);
         if (!isPathWithinWorkspace(fullPath, context.workspaceDir)) continue;
         if (isSensitiveFile(fullPath)) continue;
+        if (rootGitIgnore.isIgnored(fullPath)) continue;
+        if (subGitIgnore?.isIgnored(fullPath)) continue;
 
         let buf: Buffer;
         try {
