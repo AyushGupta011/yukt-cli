@@ -2,69 +2,7 @@ import { ToolGateway } from '@yukt/tools';
 import { ToolDefinition, GenerateRequest, GenerateResponse } from '@yukt/models';
 import { BudgetExceededError, CancellationError, Message, AgentResult, ToolCall } from '@yukt/shared';
 import { AgentContext, Agent, EventBus } from './types.js';
-
-/**
- * Converts a Zod schema to a JSON Schema object suitable for LLM function calling.
- * Works by calling .parse({}) to trigger Zod's internal shape, then walking it.
- * Falls back to a generic object schema when introspection is not possible.
- */
-function zodSchemaToJsonSchema(schema: any): Record<string, unknown> {
-  try {
-    const def = schema._def;
-    if (!def) return { type: 'object', properties: {} };
-
-    const typeName: string = def.typeName ?? '';
-
-    if (typeName === 'ZodObject') {
-      const shape = def.shape?.() ?? {};
-      const properties: Record<string, unknown> = {};
-      const required: string[] = [];
-
-      for (const [key, fieldSchema] of Object.entries(shape)) {
-        const fieldDef = (fieldSchema as any)?._def;
-        if (!fieldDef) continue;
-
-        const isOptional = fieldDef.typeName === 'ZodOptional';
-        const innerSchema = isOptional ? fieldDef.innerType : fieldSchema;
-        properties[key] = zodSchemaToJsonSchema(innerSchema);
-
-        if (!isOptional) {
-          required.push(key);
-        }
-      }
-
-      return { type: 'object', properties, required: required.length > 0 ? required : undefined };
-    }
-
-    if (typeName === 'ZodString') {
-      const result: any = { type: 'string' };
-      if (def.description) result.description = def.description;
-      return result;
-    }
-
-    if (typeName === 'ZodNumber') return { type: 'number' };
-    if (typeName === 'ZodBoolean') return { type: 'boolean' };
-    if (typeName === 'ZodArray') {
-      return { type: 'array', items: zodSchemaToJsonSchema(def.type) };
-    }
-    if (typeName === 'ZodEnum') {
-      return { type: 'string', enum: def.values };
-    }
-    if (typeName === 'ZodOptional' || typeName === 'ZodNullable') {
-      return zodSchemaToJsonSchema(def.innerType);
-    }
-    if (typeName === 'ZodDefault') {
-      return zodSchemaToJsonSchema(def.innerType);
-    }
-    if (typeName === 'ZodUnion') {
-      return { anyOf: def.options.map((o: any) => zodSchemaToJsonSchema(o)) };
-    }
-
-    return { type: 'object', properties: {} };
-  } catch {
-    return { type: 'object', properties: {} };
-  }
-}
+import { zodSchemaToJsonSchema } from './schema-utils.js';
 
 export class AgentRuntime {
   constructor(

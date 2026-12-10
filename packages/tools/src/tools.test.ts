@@ -10,6 +10,7 @@ import {
   editFileTool,
   writeFileTool,
   executeCommandTool,
+  searchCodeTool,
 } from '@yukt/tools';
 import { z } from 'zod';
 import type { Tool, ToolContext } from '@yukt/tools';
@@ -256,5 +257,60 @@ describe('ToolGateway output truncation & error propagation (HIGH-06)', () => {
     expect(res.output).toContain('STDOUT_LINE');
     expect(res.output).toContain('STDERR_LINE');
     expect(res.error).toContain('3');
+  });
+});
+
+describe('search_code without shell: true (MED-04)', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  function makeTempWorkspace(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-search-code-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  it('finds literal/regex matches cross-platform, respects .gitignore and sensitive files, and blocks shell metacharacters', async () => {
+    const ws = makeTempWorkspace();
+    await fsp.mkdir(path.join(ws, 'src'), { recursive: true });
+    await fsp.mkdir(path.join(ws, 'ignored_dir'), { recursive: true });
+    await fsp.writeFile(path.join(ws, '.gitignore'), 'ignored_dir/\n*.log\n', 'utf8');
+    await fsp.writeFile(path.join(ws, 'src', 'app.ts'), 'const greeting = "hello $(not-executed)";\nconst x = 1;\n', 'utf8');
+    await fsp.writeFile(path.join(ws, 'src', 'other.txt'), 'HELLO world\n', 'utf8');
+    await fsp.writeFile(path.join(ws, 'ignored_dir', 'skip.ts'), 'const greeting = "hello ignored";\n', 'utf8');
+    await fsp.writeFile(path.join(ws, 'debug.log'), 'hello from log\n', 'utf8');
+    await fsp.writeFile(path.join(ws, '.env'), 'GREETING=hello secret\n', 'utf8');
+    await fsp.writeFile(path.join(ws, 'src', 'bin.dat'), Buffer.from([0x00, 0x01, 0x68, 0x65, 0x6c, 0x6c, 0x6f]));
+
+    const ctx = makeContext({ workspaceDir: ws });
+
+    const res = await searchCodeTool.execute(
+      { query: 'hello $(not-executed)', caseSensitive: false },
+      ctx,
+    );
+    expect(res.success).toBe(true);
+    expect(res.output).toContain('src/app.ts:1:');
+    expect(res.output).not.toContain('ignored_dir');
+    expect(res.output).not.toContain('debug.log');
+    expect(res.output).not.toContain('.env');
+
+    const filtered = await searchCodeTool.execute(
+      { query: 'hello', caseSensitive: true, filePattern: '*.txt' },
+      ctx,
+    );
+    expect(filtered.success).toBe(true);
+    expect(filtered.output).toBe('');
+
+    const caseInsensitive = await searchCodeTool.execute(
+      { query: 'hello', caseSensitive: false, filePattern: '*.txt' },
+      ctx,
+    );
+    expect(caseInsensitive.success).toBe(true);
+    expect(caseInsensitive.output).toContain('src/other.txt:1:HELLO world');
   });
 });
