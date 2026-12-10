@@ -37,6 +37,8 @@ export interface FakeModelOptions {
   capabilities?: Partial<ModelCapabilities>;
   /** When true, tool_call_delta events omit `name` (mimicking OpenAI SSE). Default: false. */
   omitDeltaName?: boolean;
+  /** When true, tool_call_delta events omit `id` (testing index-based correlation). Default: false. */
+  omitDeltaId?: boolean;
 }
 
 const DEFAULT_USAGE: TokenUsage = {
@@ -64,6 +66,7 @@ export class FakeModel implements LLMProvider {
   private defaultUsage: TokenUsage;
   private capabilities: ModelCapabilities;
   private omitDeltaName: boolean;
+  private omitDeltaId: boolean;
   private callCount = 0;
   private responseCursor = 0;
 
@@ -79,6 +82,7 @@ export class FakeModel implements LLMProvider {
     );
     this.defaultUsage = options.defaultUsage ?? DEFAULT_USAGE;
     this.omitDeltaName = options.omitDeltaName ?? false;
+    this.omitDeltaId = options.omitDeltaId ?? false;
     this.capabilities = {
       supportsTools: true,
       supportsStreaming: true,
@@ -234,7 +238,7 @@ export class FakeModel implements LLMProvider {
           yield {
             type: 'tool_call_delta',
             toolCall: {
-              id: tc.id,
+              id: this.omitDeltaId ? undefined : tc.id,
               index: i,
               name: this.omitDeltaName ? undefined : tc.name,
               arguments: chunk,

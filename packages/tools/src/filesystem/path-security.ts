@@ -10,7 +10,8 @@ export interface PathFsOps {
 
 const DEFAULT_FS_OPS: PathFsOps = {
   lstatSync: (p) => fs.lstatSync(p),
-  realpathSync: (p) => fs.realpathSync(p),
+  realpathSync: (p) =>
+    typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(p) : fs.realpathSync(p),
   readlinkSync: (p) => fs.readlinkSync(p),
 };
 
@@ -30,6 +31,8 @@ const SENSITIVE_DIR_SEGMENTS = new Set([
   '.kube',
 ]);
 
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
 function stripExtendedPrefix(p: string): string {
   if (p.startsWith('\\\\?\\UNC\\')) {
     return '\\\\' + p.slice(8);
@@ -38,6 +41,37 @@ function stripExtendedPrefix(p: string): string {
     return p.slice(4);
   }
   return p;
+}
+
+function hasUnsafeWindowsSyntax(rawPath: string): string | undefined {
+  const cleaned = stripExtendedPrefix(rawPath);
+
+  // Alternate Data Streams (any ':' after optional drive letter prefix C:)
+  const withoutDrive = /^[a-zA-Z]:/.test(cleaned) ? cleaned.slice(2) : cleaned;
+  if (withoutDrive.includes(':')) {
+    return 'Alternate data stream or colon in path segment is not allowed';
+  }
+
+  // Split segments on both / and \
+  const parts = cleaned.split(/[\\/]+/);
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i] ?? '';
+    if (!seg || seg === '.' || seg === '..') continue;
+    // Skip drive root like "C:" and UNC server/share prefix parts
+    if (i === 0 && /^[a-zA-Z]:$/.test(seg)) continue;
+    if (cleaned.startsWith('\\\\') && i <= 1) continue;
+
+    if (/[. ]$/.test(seg)) {
+      return `Trailing dot or space in path segment "${seg}" is not allowed`;
+    }
+
+    const baseWithoutExt = seg.split('.')[0] ?? seg;
+    if (WINDOWS_RESERVED_DEVICE_RE.test(baseWithoutExt)) {
+      return `Reserved Windows device name "${seg}" is not allowed`;
+    }
+  }
+
+  return undefined;
 }
 
 function normalizeForCompare(p: string): string {
@@ -52,9 +86,21 @@ function normalizeForCompare(p: string): string {
   return normalized;
 }
 
+function resolveWithWorkspace(workspace: string, filePath: string): {
+  resolvedWorkspace: string;
+  resolvedTarget: string;
+} {
+  const cleanWorkspace = stripExtendedPrefix(workspace);
+  const cleanFile = stripExtendedPrefix(filePath);
+  const resolvedWorkspace = path.resolve(cleanWorkspace);
+  const resolvedTarget = path.resolve(resolvedWorkspace, cleanFile);
+  return { resolvedWorkspace, resolvedTarget };
+}
+
 /**
  * Resolves the deepest existing ancestor of `targetPath` using realpath/readlink
- * (handling non-existent files and dangling symlinks) and re-attaches remaining tail segments.
+ * (handling non-existent files, 8.3 short names, and dangling symlinks) and re-attaches
+ * remaining tail segments.
  */
 export function canonicalizePath(
   targetPath: string,
@@ -65,19 +111,19 @@ export function canonicalizePath(
     throw new Error('Too many levels of symbolic links');
   }
 
-  let current = path.resolve(targetPath);
+  let current = path.resolve(stripExtendedPrefix(targetPath));
   const tail: string[] = [];
 
   while (true) {
     try {
       const stat = fsOps.lstatSync(current);
       try {
-        const real = fsOps.realpathSync(current);
+        const real = stripExtendedPrefix(fsOps.realpathSync(current));
         return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
       } catch (err) {
         if (stat.isSymbolicLink()) {
           const linkTarget = fsOps.readlinkSync(current);
-          const resolvedLink = path.resolve(path.dirname(current), linkTarget);
+          const resolvedLink = path.resolve(path.dirname(current), stripExtendedPrefix(linkTarget));
           const realTarget = canonicalizePath(resolvedLink, fsOps, depth + 1);
           return tail.length > 0 ? path.join(realTarget, ...tail.reverse()) : realTarget;
         }
@@ -119,9 +165,12 @@ export function isPathWithinWorkspace(
   if (!filePath || filePath.includes('\0') || workspace.includes('\0')) {
     return false;
   }
+  if (hasUnsafeWindowsSyntax(filePath)) {
+    return false;
+  }
 
-  const canonicalWorkspace = canonicalizePath(path.resolve(workspace), fsOps);
-  const resolvedTarget = path.resolve(workspace, filePath);
+  const { resolvedWorkspace, resolvedTarget } = resolveWithWorkspace(workspace, filePath);
+  const canonicalWorkspace = canonicalizePath(resolvedWorkspace, fsOps);
   const canonicalTarget = canonicalizePath(resolvedTarget, fsOps);
 
   return isRelativeInside(canonicalWorkspace, canonicalTarget);
@@ -131,21 +180,23 @@ export function isSensitiveFile(filePath: string): boolean {
   if (!filePath) return false;
   const normalized = stripExtendedPrefix(filePath).replace(/\\/g, '/');
   const segments = normalized.split('/').filter(Boolean);
-  const basename = segments[segments.length - 1] ?? '';
+  const rawBasename = segments[segments.length - 1] ?? '';
+  const basename = rawBasename.replace(/[. ]+$/, '');
 
   if (SENSITIVE_BASENAME_PATTERNS.some((pattern) => pattern.test(basename))) {
     return true;
   }
 
   for (const seg of segments) {
-    if (SENSITIVE_DIR_SEGMENTS.has(seg.toLowerCase())) {
+    const cleanSeg = seg.replace(/[. ]+$/, '').toLowerCase();
+    if (SENSITIVE_DIR_SEGMENTS.has(cleanSeg)) {
       return true;
     }
   }
 
   const homeDir = os.homedir();
   if (homeDir) {
-    const resolvedCandidate = path.resolve(filePath);
+    const resolvedCandidate = path.resolve(stripExtendedPrefix(filePath));
     for (const dirName of SENSITIVE_DIR_SEGMENTS) {
       if (isRelativeInside(path.join(homeDir, dirName), resolvedCandidate)) {
         return true;
@@ -180,8 +231,13 @@ export function resolveSafePath(
     throw new Error('Invalid path: empty or null byte detected');
   }
 
-  const canonicalWorkspace = canonicalizePath(path.resolve(workspace), fsOps);
-  const resolvedTarget = path.resolve(workspace, filePath);
+  const winIssue = hasUnsafeWindowsSyntax(filePath);
+  if (winIssue) {
+    throw new Error(`Invalid path: ${winIssue}`);
+  }
+
+  const { resolvedWorkspace, resolvedTarget } = resolveWithWorkspace(workspace, filePath);
+  const canonicalWorkspace = canonicalizePath(resolvedWorkspace, fsOps);
   const canonicalTarget = canonicalizePath(resolvedTarget, fsOps);
 
   if (!isRelativeInside(canonicalWorkspace, canonicalTarget)) {

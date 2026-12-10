@@ -15,7 +15,9 @@ import {
   PolicyEngine,
   readFileTool,
   resolveSafePath,
+  scrubEnv,
   searchFilesTool,
+  splitCommandSegments,
   ToolContext,
   ToolGateway,
   writeFileTool,
@@ -201,35 +203,147 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(found).not.toContain('credentials.json');
     });
 
-    it('handles Windows case-insensitivity and rejects drive-letter / UNC escapes', () => {
-      if (process.platform !== 'win32') return;
+    it('handles Windows case-insensitivity, 8.3 short names, \\\\?\\ prefix, ADS, trailing dots/spaces, reserved names, drive change, and UNC paths', () => {
       const { workspace } = makeTempWorkspace();
-      const lowerWs = workspace.toLowerCase();
-      const upperTarget = path.join(workspace, 'SubDir', 'File.ts').toUpperCase();
+      const wsSub = path.join(workspace, 'SubDir');
+      fs.mkdirSync(wsSub, { recursive: true });
+      const insideFile = path.join(wsSub, 'File.ts');
+      fs.writeFileSync(insideFile, 'export const ok = 1;', 'utf8');
 
-      expect(() => resolveSafePath(upperTarget, lowerWs)).not.toThrow();
-      expect(() => resolveSafePath('D:\\outside\\secret.txt', 'C:\\workspace')).toThrow();
-      expect(() => resolveSafePath('\\\\evil-server\\share\\secret.txt', workspace)).toThrow();
+      // Forward-slash vs backslash
+      expect(() => resolveSafePath('SubDir/File.ts', workspace)).not.toThrow();
+      expect(() => resolveSafePath('SubDir\\File.ts', workspace)).not.toThrow();
+
+      // Alternate Data Streams (ADS), trailing dots/spaces, and Windows reserved device names
+      // must be rejected on all platforms (cross-platform safety) or Windows paths
+      expect(() => resolveSafePath('file.txt:hidden', workspace)).toThrow();
+      expect(() => resolveSafePath('safe.txt::$DATA', workspace)).toThrow();
+      expect(() => resolveSafePath('.env:stream', workspace)).toThrow();
+      expect(() => resolveSafePath('safe.txt.', workspace)).toThrow();
+      expect(() => resolveSafePath('safe.txt ', workspace)).toThrow();
+      expect(() => resolveSafePath('sub./file.txt', workspace)).toThrow();
+      expect(() => resolveSafePath('CON', workspace)).toThrow();
+      expect(() => resolveSafePath('NUL', workspace)).toThrow();
+      expect(() => resolveSafePath('nul.txt', workspace)).toThrow();
+      expect(() => resolveSafePath('SubDir/COM1.json', workspace)).toThrow();
+      expect(() => resolveSafePath('LPT9', workspace)).toThrow();
+
+      // Simulated 8.3 short-name canonicalization via fsOps (works on all OS)
+      const shortWs = path.join(path.dirname(workspace), 'PROJ~1');
+      const shortOps: PathFsOps = {
+        lstatSync: (p) => {
+          if (path.normalize(p) === path.normalize(shortWs)) {
+            return { isSymbolicLink: () => false };
+          }
+          return fs.lstatSync(p);
+        },
+        realpathSync: (p) => {
+          if (path.normalize(p) === path.normalize(shortWs)) {
+            return fs.realpathSync(workspace);
+          }
+          return fs.realpathSync(p);
+        },
+        readlinkSync: (p) => fs.readlinkSync(p),
+      };
+      expect(() =>
+        resolveSafePath(path.join(shortWs, 'SubDir', 'File.ts'), workspace, { fsOps: shortOps }),
+      ).not.toThrow();
+
+      if (process.platform === 'win32') {
+        const lowerWs = workspace.toLowerCase();
+        const upperTarget = insideFile.toUpperCase();
+        expect(() => resolveSafePath(upperTarget, lowerWs)).not.toThrow();
+
+        // \\?\ extended-length prefix: inside workspace allowed, outside blocked
+        const longWs = fs.realpathSync.native(workspace);
+        const longInside = `\\\\?\\${path.join(longWs, 'SubDir', 'File.ts')}`;
+        const longOutside = `\\\\?\\${path.join(path.dirname(longWs), 'outside.txt')}`;
+        expect(() => resolveSafePath(longInside, workspace)).not.toThrow();
+        expect(() => resolveSafePath(longOutside, workspace)).toThrow();
+        expect(() => resolveSafePath('\\\\?\\UNC\\evil-server\\share\\secret.txt', workspace)).toThrow();
+
+        // 8.3 short name tmpdir vs native long workspace name on real Windows filesystem
+        const shortTmp = os.tmpdir();
+        const nativeTmp = fs.realpathSync.native(shortTmp);
+        if (shortTmp !== nativeTmp) {
+          const shortSub = path.join(shortTmp, path.basename(path.dirname(workspace)), 'proj', 'SubDir', 'File.ts');
+          expect(() => resolveSafePath(shortSub, longWs)).not.toThrow();
+        }
+
+        expect(() => resolveSafePath('D:\\outside\\secret.txt', 'C:\\workspace')).toThrow();
+        expect(() => resolveSafePath('\\\\evil-server\\share\\secret.txt', workspace)).toThrow();
+      }
     });
   });
 
   describe('Command policy & approval enforcement', () => {
-    it('blocks or requires approval for chained commands like `ls; rm -rf ~` and subshells', () => {
+    it('denies allowlisted read commands targeting sensitive or out-of-workspace arguments', async () => {
+      const { workspace } = makeTempWorkspace();
       const policy = new PolicyEngine();
-      expect(policy.evaluateCommand('ls')).toBe('allow');
-      expect(policy.evaluateCommand('git status')).toBe('allow');
-      expect(policy.evaluateCommand('pwd')).toBe('allow');
 
-      // Chained, piped, subshell, and redirection commands must NOT auto-allow
-      expect(policy.evaluateCommand('ls; rm -rf ~')).not.toBe('allow');
-      expect(policy.evaluateCommand('ls && rm -rf /tmp')).not.toBe('allow');
-      expect(policy.evaluateCommand('ls || whoami')).not.toBe('allow');
-      expect(policy.evaluateCommand('ls | cat')).not.toBe('allow');
-      expect(policy.evaluateCommand('echo $(rm -rf /tmp)')).not.toBe('allow');
-      expect(policy.evaluateCommand('echo `whoami`')).not.toBe('allow');
-      expect(policy.evaluateCommand('ls > out.txt')).not.toBe('allow');
-      expect(policy.evaluateCommand('cat .env')).toBe('deny');
-      expect(policy.evaluateCommand('cat ../outside.txt')).not.toBe('allow');
+      expect(policy.evaluateCommand('ls', workspace)).toBe('allow');
+      expect(policy.evaluateCommand('git status', workspace)).toBe('allow');
+      expect(policy.evaluateCommand('pwd', workspace)).toBe('allow');
+
+      // B.1: read commands targeting sensitive files or outside workspace MUST be denied
+      expect(policy.evaluateCommand('cat .env', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('type .env', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('Get-Content .env', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('gc .env.local', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('cat ../outside.txt', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('type ..\\outside.txt', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('git diff .env', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('git diff -- .env', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('git log -p credentials.json', workspace)).toBe('deny');
+
+      // Also verify end-to-end through ToolGateway even with AutoPermissionManager
+      const gateway = new ToolGateway(policy);
+      gateway.register(executeCommandTool(policy));
+      const ctx = makeToolContext(workspace);
+
+      for (const cmd of [
+        'cat .env',
+        'type .env',
+        'cat ../outside.txt',
+        'Get-Content .env',
+        'git diff .env',
+      ]) {
+        const res = await gateway.execute('execute_command', { command: cmd }, ctx);
+        expect(res.success).toBe(false);
+      }
+    });
+
+    it('parses chained, piped, subshell, wrapper, newline, `&`, redirection, and quoted commands properly', () => {
+      const { workspace } = makeTempWorkspace();
+      const policy = new PolicyEngine();
+
+      // B.2: separators, subshells, wrappers, env prefixes, and redirections
+      expect(policy.evaluateCommand('ls; rm -rf ~', workspace)).toBe('block');
+      expect(policy.evaluateCommand('ls && del x', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('ls || rm x', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('ls | sh', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('echo $(rm x)', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('echo `rm x`', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('ls\nrm x', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('ls & del x', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('cmd /c dir', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('cmd.exe /c type .env', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('powershell -c "ls"', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('powershell -Command "Get-Content .env"', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('bash -c "ls"', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('sh -c "cat .env"', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('env FOO=1 rm x', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('env FOO=1 ls', workspace)).toBe('ask');
+
+      // Redirection outside workspace or to sensitive files is denied; inside workspace is ask
+      expect(policy.evaluateCommand('echo x > ..\\y', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('echo x > ../outside.txt', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('ls > out.txt', workspace)).toBe('ask');
+
+      // Quoted separators must NOT split
+      const parsedQuoted = splitCommandSegments('echo "a;b"');
+      expect(parsedQuoted.segments).toEqual(['echo "a;b"']);
+      expect(policy.evaluateCommand('git log -n 1 --grep="a;b"', workspace)).toBe('allow');
     });
 
     it('does not falsely block `git add .` via substring match', () => {
@@ -396,6 +510,48 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(toolRes.error?.toLowerCase()).toMatch(/tool|budget/);
     });
 
+    it('enforces maxToolCalls budget with paired tool results (no orphan toolCalls)', async () => {
+      harness = createTestRuntime({
+        workspaceFiles: { 'a.txt': 'hello' },
+        limits: { maxAgentIterations: 10, maxToolCalls: 1 },
+        budgetLimits: { maxAgentIterations: 10, maxToolCalls: 1 },
+        fakeModel: {
+          responses: [
+            {
+              toolCalls: [
+                { id: 'tc_1', name: 'read_file', arguments: { path: 'a.txt' } },
+                { id: 'tc_2', name: 'read_file', arguments: { path: 'a.txt' } },
+              ],
+            },
+            { content: 'Done' },
+          ],
+        },
+      });
+
+      const ctx = harness.createContext('Two tools when budget is 1');
+      const res = await harness.runtime.runAgent(
+        {
+          id: 'test-agent',
+          name: 'Test Agent',
+          description: 'test',
+          execute: async () => ({
+            agentId: 'test-agent',
+            status: 'budget_exceeded',
+            output: '',
+            filesChanged: [],
+            toolCalls: 0,
+            tokensUsed: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            durationMs: 0,
+          }),
+        },
+        ctx,
+      );
+
+      expect(res.status).toBe('budget_exceeded');
+      const toolResults = ctx.messages.filter((m) => m.role === 'tool');
+      expect(toolResults.map((m) => m.toolCallId)).toEqual(['tc_1', 'tc_2']);
+    });
+
     it('enforces token budget in AgentRuntime', async () => {
       harness = createTestRuntime({
         workspaceFiles: { 'a.txt': 'hello' },
@@ -526,6 +682,40 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(toolMsgs[1]?.toolCallId).toBe('call_beta');
       expect(toolMsgs[1]?.content).toContain('beta-content');
     });
+
+    it('assembles streaming tool-call arguments by index when delta chunks omit both id and name', async () => {
+      harness = createTestRuntime({
+        workspaceFiles: {
+          'a.txt': 'alpha-index',
+          'b.txt': 'beta-index',
+        },
+        limits: { maxAgentIterations: 5, maxToolCalls: 10 },
+        budgetLimits: { maxAgentIterations: 5, maxToolCalls: 10 },
+        fakeModel: {
+          omitDeltaName: true,
+          omitDeltaId: true,
+          responses: [
+            {
+              chunkSize: 4,
+              toolCalls: [
+                { id: 'idx_0', name: 'read_file', arguments: { path: 'a.txt' } },
+                { id: 'idx_1', name: 'read_file', arguments: { path: 'b.txt' } },
+              ],
+            },
+            { content: 'Index assembly ok' },
+          ],
+        },
+      });
+
+      const res = await harness.run('Read via index deltas');
+      expect(res.status).toBe('completed');
+      const toolMsgs = (harness.fakeModel.recordedRequests[1]?.messages ?? []).filter(
+        (m) => m.role === 'tool',
+      );
+      expect(toolMsgs.map((m) => m.toolCallId)).toEqual(['idx_0', 'idx_1']);
+      expect(toolMsgs[0]?.content).toContain('alpha-index');
+      expect(toolMsgs[1]?.content).toContain('beta-index');
+    });
   });
 
   describe('Secret redaction and environment scrubbing (HIGH-09)', () => {
@@ -605,6 +795,121 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(modelSawToolMsg?.content).toContain('[REDACTED_');
       expect(res.output).not.toContain(fakeGsk);
       expect(streamed.join('')).not.toContain(fakeGsk);
+    });
+
+    it('holds back split secret chunks during streaming and flushes promptly when stream ends mid-prefix', async () => {
+      const fakeSecret = 'sk-ant-api03-1234567890abcdefghij1234567890';
+      harness = createTestRuntime({
+        fakeModel: {
+          responses: [
+            { content: `Prefix ${fakeSecret} done`, chunkSize: 3 },
+          ],
+        },
+      });
+
+      const streamedChunks: string[] = [];
+      const ctx1 = harness.createContext('Stream split secret');
+      ctx1.onStream = (chunk) => streamedChunks.push(chunk);
+      const res1 = await harness.runtime.runAgent(
+        {
+          id: 'test-agent',
+          name: 'Test Agent',
+          description: 'test',
+          execute: async () => ({
+            agentId: 'test-agent',
+            status: 'completed',
+            output: '',
+            filesChanged: [],
+            toolCalls: 0,
+            tokensUsed: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            durationMs: 0,
+          }),
+        },
+        ctx1,
+      );
+
+      expect(res1.status).toBe('completed');
+      for (const chunk of streamedChunks) {
+        expect(chunk).not.toContain('sk-ant-');
+        expect(chunk).not.toContain('1234567890abcdefghij');
+      }
+      expect(streamedChunks.join('')).toContain('[REDACTED_ANTHROPIC_KEY]');
+      harness.cleanup();
+
+      // Stream ending mid-prefix (no trailing whitespace) must flush promptly on stream end
+      harness = createTestRuntime({
+        fakeModel: {
+          responses: [{ content: 'Hello sk-ant-partial', chunkSize: 3 }],
+        },
+      });
+      const midChunks: string[] = [];
+      const ctx2 = harness.createContext('Stream ends mid-prefix');
+      ctx2.onStream = (chunk) => midChunks.push(chunk);
+      const res2 = await harness.runtime.runAgent(
+        {
+          id: 'test-agent',
+          name: 'Test Agent',
+          description: 'test',
+          execute: async () => ({
+            agentId: 'test-agent',
+            status: 'completed',
+            output: '',
+            filesChanged: [],
+            toolCalls: 0,
+            tokensUsed: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            durationMs: 0,
+          }),
+        },
+        ctx2,
+      );
+      expect(res2.status).toBe('completed');
+      expect(midChunks.join('')).toBe('Hello sk-ant-partial');
+    });
+
+    it('scrubs env via strict allowlist: drops *_KEY, *_TOKEN, *_SECRET, and unknown variables while keeping safe defaults', async () => {
+      const scrubbed = scrubEnv({
+        PATH: '/usr/bin',
+        HOME: '/home/user',
+        USERPROFILE: 'C:\\Users\\user',
+        TEMP: '/tmp',
+        SystemRoot: 'C:\\Windows',
+        ANTHROPIC_API_KEY: 'sk-ant-123',
+        MY_CUSTOM_KEY: 'abc',
+        SERVICE_TOKEN: 'tok',
+        APP_SECRET: 'sec',
+        UNKNOWN_CUSTOM_VAR: 'should-not-leak',
+        DATABASE_URL: 'postgres://user:pass@host/db',
+      });
+
+      expect(scrubbed.PATH).toBe('/usr/bin');
+      expect(scrubbed.HOME).toBe('/home/user');
+      expect(scrubbed.USERPROFILE).toBe('C:\\Users\\user');
+      expect(scrubbed.TEMP).toBe('/tmp');
+      expect(scrubbed.SystemRoot).toBe('C:\\Windows');
+      expect(scrubbed.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(scrubbed.MY_CUSTOM_KEY).toBeUndefined();
+      expect(scrubbed.SERVICE_TOKEN).toBeUndefined();
+      expect(scrubbed.APP_SECRET).toBeUndefined();
+      expect(scrubbed.UNKNOWN_CUSTOM_VAR).toBeUndefined();
+      expect(scrubbed.DATABASE_URL).toBeUndefined();
+
+      const { workspace } = makeTempWorkspace();
+      const prevUnknown = process.env.UNKNOWN_CUSTOM_VAR;
+      process.env.UNKNOWN_CUSTOM_VAR = 'unknown-secret-xyz';
+      try {
+        const res = await executeCommandTool(new PolicyEngine()).execute(
+          {
+            command:
+              'node -e "console.log(process.env.UNKNOWN_CUSTOM_VAR||\'MISSING\')"',
+          },
+          makeToolContext(workspace),
+        );
+        expect(res.success).toBe(true);
+        expect(res.output.trim()).toBe('MISSING');
+      } finally {
+        if (prevUnknown === undefined) delete process.env.UNKNOWN_CUSTOM_VAR;
+        else process.env.UNKNOWN_CUSTOM_VAR = prevUnknown;
+      }
     });
 
     it('scrubs API keys from child process environments in execute_command', async () => {

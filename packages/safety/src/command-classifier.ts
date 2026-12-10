@@ -16,10 +16,10 @@ export class CommandClassifier {
       }
     }
 
-    if (parsed.unclosedQuote || parsed.hasSubshell || parsed.hasRedirection) {
+    if (parsed.unclosedQuote || parsed.hasSubshell || parsed.hasWrapper || parsed.hasRedirection) {
       return {
         risk: 'high',
-        reason: 'Command uses subshells, redirection, or unclosed quotes',
+        reason: 'Command uses subshells, wrappers, redirection, or unclosed quotes',
         requiresApproval: true,
       };
     }
