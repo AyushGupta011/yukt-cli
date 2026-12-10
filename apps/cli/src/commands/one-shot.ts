@@ -1,0 +1,88 @@
+import { bootstrap } from '../bootstrap/index.js';
+import { SupervisorAgent } from '@yukt/agents';
+import path from 'path';
+
+export interface OneShotOptions {
+  model?: string;
+  free?: boolean;
+  mode?: string;
+  debug?: boolean;
+  directory?: string;
+}
+
+export async function runOneShot(prompt: string, options: OneShotOptions) {
+  const dir = options.directory ? path.resolve(options.directory) : process.cwd();
+
+  let appContext;
+  try {
+    appContext = await bootstrap({ ...options, directory: dir });
+  } catch (err: any) {
+    console.error(`[yukt] Failed to initialize: ${err.message}`);
+    if (options.debug) console.error(err);
+    process.exit(1);
+  }
+
+  const { agents, agentRuntime, createAgentContext } = appContext;
+  const supervisor = agents.get('supervisor') as SupervisorAgent;
+
+  if (!supervisor) {
+    console.error('[yukt] Internal error: supervisor agent not found.');
+    process.exit(1);
+  }
+
+  // Check that at least one provider is available
+  const available = await appContext.providerRegistry.getAvailable();
+  if (available.length === 0) {
+    console.error(
+      '[yukt] No LLM providers available.\n' +
+      'Set at least one API key:\n' +
+      '  ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY\n' +
+      'Or run a local Ollama instance.'
+    );
+    process.exit(1);
+  }
+
+  const controller = new AbortController();
+  process.on('SIGINT', () => controller.abort());
+  process.on('SIGTERM', () => controller.abort());
+
+  // Stream output directly to stdout
+  const onStream = (chunk: string) => {
+    process.stdout.write(chunk);
+  };
+
+  console.log(`\nYukt v${(await import('@yukt/shared')).APP_VERSION} — running in workspace: ${path.basename(dir)}\n`);
+
+  let agentContext;
+  try {
+    agentContext = await createAgentContext(prompt, controller.signal, onStream);
+  } catch (err: any) {
+    console.error(`[yukt] Failed to create agent context: ${err.message}`);
+    process.exit(1);
+  }
+
+  try {
+    const result = await supervisor.execute(agentContext);
+
+    if (result.status === 'failed') {
+      console.error(`\n[yukt] Task failed: ${result.error}`);
+      process.exit(1);
+    }
+
+    console.log(`\n\nCompleted in ${(result.durationMs / 1000).toFixed(1)}s`);
+    console.log(`Tokens used: ${result.tokensUsed.totalTokens}`);
+    if (result.filesChanged.length > 0) {
+      console.log(`Files changed: ${result.filesChanged.join(', ')}`);
+    }
+
+    process.exit(0);
+  } catch (err: any) {
+    if (err.name === 'CancellationError' || controller.signal.aborted) {
+      console.log('\n[yukt] Interrupted.');
+      process.exit(130);
+    }
+    console.error(`\n[yukt] Unexpected error: ${err.message}`);
+    if (options.debug) console.error(err);
+    process.exit(1);
+  }
+}

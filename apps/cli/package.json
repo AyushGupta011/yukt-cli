@@ -1,0 +1,44 @@
+{
+  "name": "yukt",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Yukt — Autonomous Coding Intelligence CLI",
+  "author": "Yukt Contributors",
+  "license": "MIT",
+  "bin": {
+    "yukt": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "clean": "rimraf dist",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@yukt/agents": "*",
+    "@yukt/config": "*",
+    "@yukt/context": "*",
+    "@yukt/core": "*",
+    "@yukt/models": "*",
+    "@yukt/safety": "*",
+    "@yukt/shared": "*",
+    "@yukt/storage": "*",
+    "@yukt/tools": "*",
+    "@yukt/tui": "*",
+    "commander": "^12.1.0",
+    "dotenv": "^17.4.2",
+    "ink": "^5.1.0",
+    "react": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "rimraf": "^6.0.1",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.2"
+  }
+}

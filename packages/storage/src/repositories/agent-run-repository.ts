@@ -1,0 +1,70 @@
+import { Database } from '../database.js';
+
+export interface AgentRunRecord {
+  id: string;
+  sessionId: string;
+  agentId: string;
+  agentName: string;
+  status: string;
+  input: string;
+  output?: string;
+  tokensInput?: number;
+  tokensOutput?: number;
+  durationMs?: number;
+  createdAt: Date;
+}
+
+export class AgentRunRepository {
+  constructor(private db: Database) {}
+
+  create(run: Omit<AgentRunRecord, 'createdAt'>): void {
+    const stmt = this.db.getDb().prepare(`
+      INSERT INTO agent_runs (id, session_id, agent_id, agent_name, status, input, output, tokens_input, tokens_output, duration_ms, created_at)
+      VALUES (@id, @sessionId, @agentId, @agentName, @status, @input, @output, @tokensInput, @tokensOutput, @durationMs, @createdAt)
+    `);
+
+    stmt.run({
+      ...run,
+      output: run.output || null,
+      tokensInput: run.tokensInput || null,
+      tokensOutput: run.tokensOutput || null,
+      durationMs: run.durationMs || null,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  update(id: string, updates: Partial<Omit<AgentRunRecord, 'id' | 'sessionId' | 'createdAt'>>): void {
+    const setClauses: string[] = [];
+    const values: any = { id };
+
+    if (updates.status !== undefined) { setClauses.push('status = @status'); values.status = updates.status; }
+    if (updates.output !== undefined) { setClauses.push('output = @output'); values.output = updates.output; }
+    if (updates.tokensInput !== undefined) { setClauses.push('tokens_input = @tokensInput'); values.tokensInput = updates.tokensInput; }
+    if (updates.tokensOutput !== undefined) { setClauses.push('tokens_output = @tokensOutput'); values.tokensOutput = updates.tokensOutput; }
+    if (updates.durationMs !== undefined) { setClauses.push('duration_ms = @durationMs'); values.durationMs = updates.durationMs; }
+
+    if (setClauses.length === 0) return;
+
+    const stmt = this.db.getDb().prepare(`UPDATE agent_runs SET ${setClauses.join(', ')} WHERE id = @id`);
+    stmt.run(values);
+  }
+
+  findBySessionId(sessionId: string): AgentRunRecord[] {
+    const stmt = this.db.getDb().prepare('SELECT * FROM agent_runs WHERE session_id = ? ORDER BY created_at ASC');
+    const rows = stmt.all(sessionId) as any[];
+
+    return rows.map(row => ({
+      id: row.id,
+      sessionId: row.session_id,
+      agentId: row.agent_id,
+      agentName: row.agent_name,
+      status: row.status,
+      input: row.input,
+      output: row.output,
+      tokensInput: row.tokens_input,
+      tokensOutput: row.tokens_output,
+      durationMs: row.duration_ms,
+      createdAt: new Date(row.created_at),
+    }));
+  }
+}

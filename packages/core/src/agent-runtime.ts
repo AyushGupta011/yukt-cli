@@ -1,0 +1,415 @@
+import { ToolGateway } from '@yukt/tools';
+import { ToolDefinition, GenerateRequest } from '@yukt/models';
+import { Message, AgentResult } from '@yukt/shared';
+import { AgentContext, Agent, EventBus } from './types.js';
+
+/**
+ * Converts a Zod schema to a JSON Schema object suitable for LLM function calling.
+ * Works by calling .parse({}) to trigger Zod's internal shape, then walking it.
+ * Falls back to a generic object schema when introspection is not possible.
+ */
+function zodSchemaToJsonSchema(schema: any): Record<string, unknown> {
+  try {
+    const def = schema._def;
+    if (!def) return { type: 'object', properties: {} };
+
+    const typeName: string = def.typeName ?? '';
+
+    if (typeName === 'ZodObject') {
+      const shape = def.shape?.() ?? {};
+      const properties: Record<string, unknown> = {};
+      const required: string[] = [];
+
+      for (const [key, fieldSchema] of Object.entries(shape)) {
+        const fieldDef = (fieldSchema as any)?._def;
+        if (!fieldDef) continue;
+
+        const isOptional = fieldDef.typeName === 'ZodOptional';
+        const innerSchema = isOptional ? fieldDef.innerType : fieldSchema;
+        properties[key] = zodSchemaToJsonSchema(innerSchema);
+
+        if (!isOptional) {
+          required.push(key);
+        }
+      }
+
+      return { type: 'object', properties, required: required.length > 0 ? required : undefined };
+    }
+
+    if (typeName === 'ZodString') {
+      const result: any = { type: 'string' };
+      if (def.description) result.description = def.description;
+      return result;
+    }
+
+    if (typeName === 'ZodNumber') return { type: 'number' };
+    if (typeName === 'ZodBoolean') return { type: 'boolean' };
+    if (typeName === 'ZodArray') {
+      return { type: 'array', items: zodSchemaToJsonSchema(def.type) };
+    }
+    if (typeName === 'ZodEnum') {
+      return { type: 'string', enum: def.values };
+    }
+    if (typeName === 'ZodOptional' || typeName === 'ZodNullable') {
+      return zodSchemaToJsonSchema(def.innerType);
+    }
+    if (typeName === 'ZodDefault') {
+      return zodSchemaToJsonSchema(def.innerType);
+    }
+    if (typeName === 'ZodUnion') {
+      return { anyOf: def.options.map((o: any) => zodSchemaToJsonSchema(o)) };
+    }
+
+    return { type: 'object', properties: {} };
+  } catch {
+    return { type: 'object', properties: {} };
+  }
+}
+
+export class AgentRuntime {
+  constructor(
+    private toolGateway: ToolGateway,
+    private eventBus: EventBus,
+  ) {}
+
+  async runAgent(agent: Agent, context: AgentContext): Promise<AgentResult> {
+    const startTime = Date.now();
+    this.eventBus.emit({
+      type: 'agent.started',
+      agentId: agent.id,
+      agentName: agent.name,
+      sessionId: context.sessionId,
+      timestamp: new Date()
+    });
+
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    const maxIterations = context.limits.maxAgentIterations * 7; // per-agent headroom
+    let iteration = 0;
+    let toolCallsCount = 0;
+
+    const toolDefs = this.buildToolDefinitions();
+
+    try {
+      while (iteration < maxIterations) {
+        if (context.signal.aborted) {
+          throw new Error('Agent execution aborted');
+        }
+
+        // Check budget before each iteration
+        const budgetOk = context.safety.checkBudget();
+        if (!budgetOk.allowed) {
+          throw new Error(budgetOk.reason || 'Budget exceeded');
+        }
+
+        const systemPrompt = context.contextBuilder.build();
+
+        const request: GenerateRequest = {
+          messages: [
+            { role: 'system', content: systemPrompt },
+            ...context.messages
+          ],
+          model: context.model.id,
+          tools: toolDefs,
+          signal: context.signal
+        };
+
+        // Emit model request started
+        this.eventBus.emit({
+          type: 'model.request.started',
+          sessionId: context.sessionId,
+          provider: context.provider.id,
+          model: context.model.id,
+          timestamp: new Date()
+        });
+
+        let response;
+        let streamedContent = '';
+
+        // Use streaming if the model supports it, otherwise fall back to generate
+        if (context.model.supportsStreaming) {
+          response = await this.streamGenerate(request, context, (chunk) => {
+            streamedContent += chunk;
+            context.onStream(chunk);
+          });
+        } else {
+          response = await context.provider.generate(request);
+        }
+
+        totalInputTokens += response.usage?.inputTokens || 0;
+        totalOutputTokens += response.usage?.outputTokens || 0;
+
+        this.eventBus.emit({
+          type: 'model.request.completed',
+          sessionId: context.sessionId,
+          provider: context.provider.id,
+          model: context.model.id,
+          tokens: response.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+          latencyMs: 0,
+          timestamp: new Date()
+        });
+
+        context.messages.push({
+          role: 'assistant',
+          content: response.content,
+          toolCalls: response.toolCalls
+        });
+
+        if (response.toolCalls && response.toolCalls.length > 0) {
+          toolCallsCount += response.toolCalls.length;
+          const toolResults = await this.executeToolCalls(response.toolCalls, context);
+          context.messages.push(...toolResults);
+          iteration++;
+        } else {
+          // LLM returned final text — done
+          const result: AgentResult = {
+            agentId: agent.id,
+            status: 'completed',
+            output: response.content,
+            filesChanged: [...context.taskState.filesChanged],
+            toolCalls: toolCallsCount,
+            tokensUsed: {
+              inputTokens: totalInputTokens,
+              outputTokens: totalOutputTokens,
+              totalTokens: totalInputTokens + totalOutputTokens
+            },
+            durationMs: Date.now() - startTime
+          };
+
+          this.eventBus.emit({
+            type: 'agent.completed',
+            sessionId: context.sessionId,
+            agentId: agent.id,
+            result,
+            timestamp: new Date()
+          });
+
+          return result;
+        }
+      }
+
+      throw new Error('Max iterations reached without completion');
+
+    } catch (error: any) {
+      const result: AgentResult = {
+        agentId: agent.id,
+        status: 'failed',
+        error: error.message || 'Unknown error',
+        output: '',
+        filesChanged: [],
+        toolCalls: toolCallsCount,
+        tokensUsed: {
+          inputTokens: totalInputTokens,
+          outputTokens: totalOutputTokens,
+          totalTokens: totalInputTokens + totalOutputTokens
+        },
+        durationMs: Date.now() - startTime
+      };
+
+      this.eventBus.emit({
+        type: 'agent.failed',
+        sessionId: context.sessionId,
+        agentId: agent.id,
+        error: error.message,
+        timestamp: new Date()
+      });
+
+      return result;
+    }
+  }
+
+  /**
+   * Streams a generate request and accumulates the full response.
+   */
+  private async streamGenerate(
+    request: GenerateRequest,
+    context: AgentContext,
+    onChunk: (content: string) => void
+  ): Promise<import('@yukt/models').GenerateResponse> {
+    let content = '';
+    const toolCalls: any[] = [];
+    const toolCallBuffers: Record<string, string> = {};
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let finishReason: any = 'stop';
+
+    try {
+      const stream = context.provider.stream(request);
+      for await (const event of stream) {
+        if (context.signal.aborted) break;
+
+        switch (event.type) {
+          case 'content':
+            content += event.content || '';
+            onChunk(event.content || '');
+            this.eventBus.emit({
+              type: 'model.stream.delta',
+              sessionId: context.sessionId,
+              content: event.content || '',
+              timestamp: new Date()
+            });
+            break;
+          case 'tool_call_start':
+            if (event.toolCall?.id && event.toolCall.name) {
+              toolCalls.push({ id: event.toolCall.id, name: event.toolCall.name, arguments: {} });
+              toolCallBuffers[event.toolCall.id] = '';
+            }
+            break;
+          case 'tool_call_delta':
+            if (event.toolCall?.name) {
+              const existing = toolCalls.find(tc => tc.name === event.toolCall!.name);
+              if (existing && event.toolCall.id) {
+                toolCallBuffers[existing.id] = (toolCallBuffers[existing.id] || '') + (event.toolCall.arguments || '');
+              }
+            }
+            break;
+          case 'tool_call_end':
+            // Parse accumulated JSON for each tool call
+            for (const tc of toolCalls) {
+              const buffer = toolCallBuffers[tc.id];
+              if (buffer && typeof tc.arguments !== 'object') {
+                try { tc.arguments = JSON.parse(buffer); } catch { tc.arguments = {}; }
+              }
+            }
+            break;
+          case 'usage':
+            inputTokens += event.usage?.inputTokens || 0;
+            outputTokens += event.usage?.outputTokens || 0;
+            break;
+          case 'done':
+            // Parse any remaining tool call argument buffers
+            for (const tc of toolCalls) {
+              const buffer = toolCallBuffers[tc.id];
+              if (buffer && Object.keys(tc.arguments).length === 0) {
+                try { tc.arguments = JSON.parse(buffer); } catch { tc.arguments = {}; }
+              }
+            }
+            finishReason = toolCalls.length > 0 ? 'tool_calls' : 'stop';
+            break;
+        }
+      }
+    } catch (err: any) {
+      // If streaming fails, fall back to non-streaming
+      return await context.provider.generate(request);
+    }
+
+    return {
+      content,
+      toolCalls,
+      usage: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens },
+      finishReason,
+      model: request.model,
+      provider: context.provider.id
+    };
+  }
+
+  private async executeToolCalls(toolCalls: any[], context: AgentContext): Promise<Message[]> {
+    const results: Message[] = [];
+
+    for (const call of toolCalls) {
+      if (context.signal.aborted) break;
+
+      const toolName = call.name;
+      const toolArgs = call.arguments || call.args || {};
+
+      // Emit tool.requested
+      this.eventBus.emit({
+        type: 'tool.requested',
+        sessionId: context.sessionId,
+        toolName,
+        timestamp: new Date()
+      });
+
+      try {
+        const isSafe = context.safety.validateInput(JSON.stringify(toolArgs));
+        if (!isSafe.allowed) {
+          results.push({
+            role: 'tool',
+            toolCallId: call.id,
+            content: `Tool execution blocked by safety policy: ${isSafe.reason}`
+          });
+          continue;
+        }
+
+        // Emit tool.started
+        this.eventBus.emit({
+          type: 'tool.started',
+          sessionId: context.sessionId,
+          toolName,
+          timestamp: new Date()
+        });
+
+        const result = await this.toolGateway.execute(toolName, toolArgs, {
+          sessionId: context.sessionId,
+          workspaceDir: context.workspace,
+          signal: context.signal,
+          permissions: context.permissions,
+          logger: context.logger as any
+        });
+
+        const resultContent = result.output || result.error || '';
+
+        // Track file changes in task state
+        if (['write_file', 'edit_file', 'create_file'].includes(toolName)) {
+          const filePath = (toolArgs as any).path || (toolArgs as any).file_path;
+          if (filePath && !context.taskState.filesChanged.includes(filePath)) {
+            context.taskState.filesChanged.push(filePath);
+            context.memory.addFileModified(filePath);
+          }
+        }
+
+        context.contextBuilder.addToolResult(toolName, resultContent);
+
+        // Emit tool.completed or tool.failed
+        if (result.success) {
+          this.eventBus.emit({
+            type: 'tool.completed',
+            sessionId: context.sessionId,
+            toolName,
+            result,
+            timestamp: new Date()
+          });
+        } else {
+          this.eventBus.emit({
+            type: 'tool.failed',
+            sessionId: context.sessionId,
+            toolName,
+            error: result.error || 'Unknown tool error',
+            timestamp: new Date()
+          });
+        }
+
+        results.push({
+          role: 'tool',
+          toolCallId: call.id,
+          content: resultContent
+        });
+
+      } catch (error: any) {
+        this.eventBus.emit({
+          type: 'tool.failed',
+          sessionId: context.sessionId,
+          toolName,
+          error: error.message,
+          timestamp: new Date()
+        });
+
+        results.push({
+          role: 'tool',
+          toolCallId: call.id,
+          content: `Error: ${error.message}`
+        });
+      }
+    }
+
+    return results;
+  }
+
+  private buildToolDefinitions(): ToolDefinition[] {
+    return this.toolGateway.list().map(t => ({
+      name: t.name,
+      description: t.description,
+      parameters: zodSchemaToJsonSchema(t.inputSchema)
+    }));
+  }
+}

@@ -1,0 +1,53 @@
+import { z } from 'zod';
+
+export const LimitsSchema = z.object({
+  maxToolCalls: z.number().int().positive().default(100),
+  maxAgentIterations: z.number().int().positive().default(3),
+  maxRuntimeSeconds: z.number().int().positive().default(1800),
+  maxFilesChanged: z.number().int().positive().default(50),
+  maxCommandRuntimeMs: z.number().int().positive().default(60000),
+  maxNetworkRequests: z.number().int().positive().default(50),
+});
+
+export const ContextConfigSchema = z.object({
+  maxTokens: z.number().int().positive().default(50000),
+});
+
+export const PermissionsConfigSchema = z.object({
+  default: z.enum(['ask', 'allow', 'deny']).default('ask'),
+  allowedCommands: z.array(z.string()).default([]),
+  deniedCommands: z.array(z.string()).default([]),
+});
+
+export const ProviderConfigSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  type: z.enum(['ollama', 'groq', 'nvidia', 'openai', 'anthropic', 'gemini', 'openai-compatible']),
+  baseUrl: z.string().url().optional(),
+  apiKey: z.string().optional(),
+  enabled: z.boolean().default(true),
+});
+
+export const YuktConfigSchema = z.object({
+  defaultModel: z.string().optional(),
+  mode: z.enum(['ask', 'edit', 'auto']).default('edit'),
+  limits: LimitsSchema.default({}),
+  context: ContextConfigSchema.default({}),
+  permissions: PermissionsConfigSchema.default({}),
+  providers: z.array(ProviderConfigSchema).default([]),
+  mcp: z.object({
+    servers: z.array(
+      z.object({
+        name: z.string(),
+        command: z.string(),
+        args: z.array(z.string()).default([]),
+        env: z.record(z.string()).default({}),
+        enabled: z.boolean().default(true),
+      })
+    ).default([]),
+  }).default({}),
+});
+
+export type YuktConfig = z.infer<typeof YuktConfigSchema>;
+export type LimitsConfig = z.infer<typeof LimitsSchema>;
+export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;

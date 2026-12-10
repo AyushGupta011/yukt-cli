@@ -1,0 +1,285 @@
+import path from 'path';
+import { randomUUID } from 'crypto';
+import { ConfigManager, FileCredentialStore } from '@yukt/config';
+import { Database } from '@yukt/storage';
+import { getSessionsDbPath } from '@yukt/config';
+import {
+  AnthropicProvider,
+  GeminiProvider,
+  OpenAIProvider,
+  GroqProvider,
+  OllamaProvider,
+  ModelRegistry,
+  ProviderRegistry,
+  ModelRouter,
+} from '@yukt/models';
+import {
+  ToolGateway,
+  PolicyEngine,
+  createDefaultTools,
+  DefaultPermissionManager,
+  AutoPermissionManager,
+  PermissionManager,
+  Tool,
+} from '@yukt/tools';
+import {
+  InputSafetyFilter,
+  OutputSafetyFilter,
+  CommandClassifier,
+  WorkspaceGuard,
+  PromptInjectionDetector,
+  BudgetEnforcer,
+  SafetyLayer,
+} from '@yukt/safety';
+import { ContextBuilder, ContextMemory } from '@yukt/context';
+import { AgentRuntime, AgentContext, TaskState } from '@yukt/core';
+import { createAgents } from '@yukt/agents';
+import { EventBus } from '@yukt/shared';
+import type { ExecutionMode } from '@yukt/shared';
+
+export interface BootstrapOptions {
+  model?: string;
+  free?: boolean;
+  resume?: string;
+  mode?: string;
+  debug?: boolean;
+  directory?: string;
+}
+
+export interface AppContext {
+  directory: string;
+  sessionId: string;
+  options: BootstrapOptions;
+  // Core services
+  configManager: ConfigManager;
+  providerRegistry: ProviderRegistry;
+  modelRegistry: ModelRegistry;
+  modelRouter: ModelRouter;
+  toolGateway: ToolGateway;
+  safetyLayer: SafetyLayer;
+  eventBus: EventBus;
+  agentRuntime: AgentRuntime;
+  agents: ReturnType<typeof createAgents>;
+  permissionManager: PermissionManager;
+  db?: Database;
+  // Factory for creating a fresh AgentContext per task
+  createAgentContext: (
+    userRequest: string,
+    signal: AbortSignal,
+    onStream: (content: string) => void,
+    onPermissionRequest?: (tool: Tool, input: unknown, description: string) => Promise<'allow' | 'allow_session' | 'deny' | 'block'>
+  ) => Promise<AgentContext>;
+}
+
+export async function bootstrap(options: BootstrapOptions): Promise<AppContext> {
+  const directory = options.directory || process.cwd();
+
+  // ─── 1. Config ───────────────────────────────────────────────────────────
+  const configManager = await ConfigManager.create();
+  const projectConfig = await configManager.loadProjectConfig(directory);
+  const limits = configManager.getLimits();
+  const mode = (options.mode || configManager.getMode() || 'edit') as ExecutionMode;
+
+  const credentials = new FileCredentialStore();
+
+  // ─── 2. Storage / SQLite ─────────────────────────────────────────────────
+  let db: Database | undefined;
+  try {
+    db = new Database(getSessionsDbPath());
+    db.initialize();
+  } catch (err) {
+    // Storage init failing should not prevent operation (db might be locked)
+    if (options.debug) console.warn('[yukt] Storage init failed:', err);
+  }
+
+  // ─── 3. Providers ────────────────────────────────────────────────────────
+  const providerRegistry = new ProviderRegistry();
+
+  // Helper: get API key from env or credential store, with env taking priority
+  const getKey = (envVar: string, providerId: string): string | undefined =>
+    process.env[envVar] || credentials.get(providerId);
+
+  const geminiKey = getKey('GEMINI_API_KEY', 'gemini') || getKey('GOOGLE_API_KEY', 'gemini');
+  if (geminiKey) {
+    const provider = new GeminiProvider(geminiKey);
+    await provider.initialize();
+    providerRegistry.register(provider);
+  }
+
+  const groqKey = getKey('GROQ_API_KEY', 'groq');
+  if (groqKey) {
+    const provider = new GroqProvider(groqKey);
+    await provider.initialize();
+    providerRegistry.register(provider);
+  }
+
+  const anthropicKey = getKey('ANTHROPIC_API_KEY', 'anthropic');
+  if (anthropicKey && !anthropicKey.includes('sk-ant-api03-...')) {
+    const provider = new AnthropicProvider(anthropicKey);
+    await provider.initialize();
+    providerRegistry.register(provider);
+  }
+
+  const openaiKey = getKey('OPENAI_API_KEY', 'openai');
+  if (openaiKey && !openaiKey.includes('sk-...')) {
+    const provider = new OpenAIProvider(openaiKey);
+    await provider.initialize();
+    providerRegistry.register(provider);
+  }
+
+  // Ollama is always available (local, no key needed)
+  try {
+    const ollamaBaseUrl = process.env.OLLAMA_URL || 'http://localhost:11434';
+    const ollamaProvider = new OllamaProvider(`${ollamaBaseUrl}/v1`);
+    await ollamaProvider.initialize();
+    if (await ollamaProvider.isAvailable()) {
+      providerRegistry.register(ollamaProvider);
+    }
+  } catch {
+    // Ollama not running — skip silently
+  }
+
+  // Also register any providers from user config
+  for (const pc of projectConfig.providers) {
+    if (!pc.enabled) continue;
+    const existingProvider = providerRegistry.get(pc.id);
+    if (existingProvider) continue; // Already registered
+
+    const apiKey = pc.apiKey || getKey(
+      `${pc.type.toUpperCase().replace(/-/g, '_')}_API_KEY`,
+      pc.id
+    );
+
+    try {
+      let provider;
+      switch (pc.type) {
+        case 'anthropic': provider = new AnthropicProvider(apiKey || ''); break;
+        case 'openai': provider = new OpenAIProvider(apiKey || ''); break;
+        case 'gemini': provider = new GeminiProvider(apiKey || ''); break;
+        case 'groq': provider = new GroqProvider(apiKey || ''); break;
+        case 'ollama': provider = new OllamaProvider(pc.baseUrl || 'http://localhost:11434'); break;
+        default: continue;
+      }
+      await provider.initialize();
+      if (await provider.isAvailable()) {
+        providerRegistry.register(provider);
+      }
+    } catch {
+      // Provider failed to initialize
+    }
+  }
+
+  // ─── 4. Model Registry ───────────────────────────────────────────────────
+  const modelRegistry = new ModelRegistry();
+  await modelRegistry.refreshFromProviders(providerRegistry);
+  const modelRouter = new ModelRouter(modelRegistry, providerRegistry);
+
+  // ─── 5. Tool Gateway ─────────────────────────────────────────────────────
+  const policyEngine = new PolicyEngine();
+  const toolGateway = new ToolGateway(policyEngine);
+  const defaultTools = createDefaultTools(policyEngine);
+  for (const tool of defaultTools) {
+    toolGateway.register(tool);
+  }
+
+  // ─── 6. Safety Layer ─────────────────────────────────────────────────────
+  const safetyLayer = new SafetyLayer(
+    new InputSafetyFilter(),
+    new OutputSafetyFilter(),
+    new CommandClassifier(),
+    new WorkspaceGuard(directory),
+    new PromptInjectionDetector(),
+    new BudgetEnforcer({
+      maxToolCalls: limits.maxToolCalls,
+      maxAgentIterations: limits.maxAgentIterations,
+      maxTimeMs: limits.maxRuntimeSeconds * 1000,
+    })
+  );
+
+  // ─── 7. Event Bus ────────────────────────────────────────────────────────
+  const eventBus = new EventBus();
+
+  // ─── 8. Agent Runtime ────────────────────────────────────────────────────
+  const agentRuntime = new AgentRuntime(toolGateway, eventBus);
+
+  // ─── 9. Agents ───────────────────────────────────────────────────────────
+  const agents = createAgents(agentRuntime);
+
+  // ─── 10. Session ID ──────────────────────────────────────────────────────
+  const sessionId = options.resume || randomUUID();
+
+  // ─── 11. Default permission manager (interactive) ────────────────────────
+  // This will be overridden per-task if a permission callback is provided
+  const permissionManager = new AutoPermissionManager();
+
+  // ─── 12. Agent context factory ───────────────────────────────────────────
+  const createAgentContext = async (
+    userRequest: string,
+    signal: AbortSignal,
+    onStream: (content: string) => void,
+    onPermissionRequest?: (tool: Tool, input: unknown, description: string) => Promise<'allow' | 'allow_session' | 'deny' | 'block'>
+  ): Promise<AgentContext> => {
+    // Select model
+    const { provider, model } = await modelRouter.route({
+      taskComplexity: 'moderate',
+      requiresTools: true,
+      requiresStreaming: true,
+      requiresVision: false,
+      preferredModel: options.model,
+      freeMode: options.free || false,
+    });
+
+    // Per-task permission manager
+    const taskPermManager: PermissionManager = onPermissionRequest
+      ? new DefaultPermissionManager(onPermissionRequest, projectConfig.permissions.default)
+      : new AutoPermissionManager();
+
+    const contextBuilder = new ContextBuilder(projectConfig.context.maxTokens);
+    const memory = new ContextMemory();
+
+    const taskState: TaskState = {
+      status: 'pending',
+      filesChanged: [],
+      debugAttempts: 0,
+    };
+
+    return {
+      sessionId,
+      userRequest,
+      taskState,
+      workspace: directory,
+      toolGateway,
+      provider,
+      model,
+      safety: safetyLayer,
+      memory,
+      contextBuilder,
+      mode,
+      signal,
+      limits,
+      messages: [{ role: 'user', content: userRequest }],
+      permissions: taskPermManager,
+      logger: console,
+      onEvent: (event) => eventBus.emit(event),
+      onStream,
+    };
+  };
+
+  return {
+    directory,
+    sessionId,
+    options,
+    configManager,
+    providerRegistry,
+    modelRegistry,
+    modelRouter,
+    toolGateway,
+    safetyLayer,
+    eventBus,
+    agentRuntime,
+    agents,
+    permissionManager,
+    db,
+    createAgentContext,
+  };
+}

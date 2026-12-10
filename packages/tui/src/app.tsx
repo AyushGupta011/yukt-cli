@@ -1,0 +1,328 @@
+import React, { useState, useCallback } from 'react';
+import { Box } from 'ink';
+import { AgentStatus } from './components/AgentPipeline.js';
+import { MessageList, Message } from './components/MessageList.js';
+import { StreamingOutput } from './components/StreamingOutput.js';
+import { ToolStatus, ToolExecution } from './components/ToolStatus.js';
+import { PermissionPrompt } from './components/PermissionPrompt.js';
+import { InputPrompt } from './components/InputPrompt.js';
+import { StatusBar } from './components/StatusBar.js';
+import { ErrorDisplay } from './components/ErrorDisplay.js';
+import { SplashView } from './components/SplashView.js';
+import { SelectDialog } from './components/SelectDialog.js';
+import { InputDialog } from './components/InputDialog.js';
+
+export interface AppState {
+  messages: Message[];
+  agents: AgentStatus[];
+  tools: ToolExecution[];
+  streamingContent: string;
+  isStreaming: boolean;
+  isProcessing: boolean;
+  permissionRequest: { command: string; toolName: string } | null;
+  error: Error | string | null;
+  tokenUsage: number;
+  elapsedMs: number;
+  toolCallCount: number;
+}
+
+export interface AppController {
+  addMessage: (message: Message) => void;
+  setAgents: (agents: AgentStatus[]) => void;
+  updateAgent: (name: string, status: AgentStatus['status']) => void;
+  addToolExecution: (tool: ToolExecution) => void;
+  updateTool: (id: string, status: ToolExecution['status'], message: string) => void;
+  appendStream: (chunk: string) => void;
+  setStreaming: (streaming: boolean) => void;
+  clearStream: () => void;
+  setProcessing: (processing: boolean) => void;
+  requestPermission: (toolName: string, command: string) => void;
+  clearPermission: () => void;
+  setError: (error: Error | string | null) => void;
+  clearError: () => void;
+  addTokens: (count: number) => void;
+  incrementToolCalls: () => void;
+}
+
+export interface AppProps {
+  initialState?: Partial<AppState>;
+  onSubmitPrompt: (prompt: string, controller: AppController) => void;
+  onPermissionResponse: (response: 'allow' | 'allow_session' | 'deny', toolName: string) => void;
+  model: string;
+  workspaceName: string;
+  startTime?: Date;
+  availableModels?: { label: string; value: string }[];
+}
+
+const AGENTS = ['code native', 'planner', 'build', 'reviewer', 'researcher'];
+
+export const App: React.FC<AppProps> = ({
+  initialState,
+  onSubmitPrompt,
+  onPermissionResponse,
+  model,
+  workspaceName,
+  startTime = new Date(),
+  availableModels = [],
+}) => {
+  const [activeModel, setActiveModel] = useState<string>(model);
+  const [selectedAgentIndex, setSelectedAgentIndex] = useState(0);
+
+  const [state, setState] = useState<AppState>({
+    messages: [],
+    agents: [],
+    tools: [],
+    streamingContent: '',
+    isStreaming: false,
+    isProcessing: false,
+    permissionRequest: null,
+    error: null,
+    tokenUsage: 0,
+    elapsedMs: 0,
+    toolCallCount: 0,
+    ...initialState,
+  });
+
+  // Derived elapsed time
+  const elapsedMs = Date.now() - startTime.getTime();
+  const elapsedSec = Math.floor(elapsedMs / 1000);
+  const elapsedStr = `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s`;
+
+  // Controller — stable callbacks that update state
+  const controller: AppController = {
+    addMessage: useCallback((message) => {
+      setState(s => ({ ...s, messages: [...s.messages, message] }));
+    }, []),
+
+    setAgents: useCallback((agents) => {
+      setState(s => ({ ...s, agents }));
+    }, []),
+
+    updateAgent: useCallback((name, status) => {
+      setState(s => ({
+        ...s,
+        agents: s.agents.map(a => a.name === name ? { ...a, status } : a)
+      }));
+    }, []),
+
+    addToolExecution: useCallback((tool) => {
+      setState(s => ({ ...s, tools: [...s.tools.slice(-19), tool] })); // keep last 20
+    }, []),
+
+    updateTool: useCallback((id, status, message) => {
+      setState(s => ({
+        ...s,
+        tools: s.tools.map(t => t.id === id ? { ...t, status, message } : t)
+      }));
+    }, []),
+
+    appendStream: useCallback((chunk) => {
+      setState(s => ({
+        ...s,
+        streamingContent: s.streamingContent + chunk,
+        isStreaming: true
+      }));
+    }, []),
+
+    setStreaming: useCallback((streaming) => {
+      setState(s => ({ ...s, isStreaming: streaming }));
+    }, []),
+
+    clearStream: useCallback(() => {
+      setState(s => ({ ...s, streamingContent: '', isStreaming: false }));
+    }, []),
+
+    setProcessing: useCallback((processing) => {
+      setState(s => ({ ...s, isProcessing: processing }));
+    }, []),
+
+    requestPermission: useCallback((toolName, command) => {
+      setState(s => ({ ...s, permissionRequest: { toolName, command } }));
+    }, []),
+
+    clearPermission: useCallback(() => {
+      setState(s => ({ ...s, permissionRequest: null }));
+    }, []),
+
+    setError: useCallback((error) => {
+      setState(s => ({ ...s, error, isProcessing: false, isStreaming: false }));
+    }, []),
+
+    clearError: useCallback(() => {
+      setState(s => ({ ...s, error: null }));
+    }, []),
+
+    addTokens: useCallback((count) => {
+      setState(s => ({ ...s, tokenUsage: s.tokenUsage + count }));
+    }, []),
+
+    incrementToolCalls: useCallback(() => {
+      setState(s => ({ ...s, toolCallCount: s.toolCallCount + 1 }));
+    }, []),
+  };
+
+  const [dialogState, setDialogState] = useState<{ type: 'agents' | 'models' | 'connect_provider' | 'input_api_key', provider?: string } | null>(null);
+
+  const handleSubmit = useCallback((prompt: string) => {
+    if (state.isProcessing) return;
+
+    // Intercept slash commands
+    if (prompt === '/agents') {
+      setDialogState({ type: 'agents' });
+      return;
+    }
+    if (prompt === '/models') {
+      setDialogState({ type: 'models' });
+      return;
+    }
+    if (prompt === '/connect') {
+      setDialogState({ type: 'connect_provider' });
+      return;
+    }
+
+    // Clear previous stream / error
+    setState(s => ({
+      ...s,
+      streamingContent: '',
+      error: null,
+      tools: [],
+      agents: [],
+    }));
+    onSubmitPrompt(prompt, controller);
+  }, [state.isProcessing, onSubmitPrompt, controller]);
+
+  const handlePermissionResponse = useCallback((response: 'allow' | 'allow_session' | 'deny') => {
+    if (state.permissionRequest) {
+      onPermissionResponse(response, state.permissionRequest.toolName);
+    }
+    controller.clearPermission();
+  }, [state.permissionRequest, onPermissionResponse, controller]);
+
+  const showSplash = state.messages.length === 0 && !state.isProcessing && !state.isStreaming && !state.error && !dialogState;
+
+  return (
+    <Box flexDirection="column" height="100%">
+      {showSplash ? (
+        <SplashView onSubmit={handleSubmit} model={model} workspaceName={workspaceName} />
+      ) : (
+        <>
+          <Box flexDirection="column" flexGrow={1} overflowY="hidden">
+            {state.error && (
+              <ErrorDisplay
+                error={state.error}
+                onDismiss={() => controller.clearError()}
+              />
+            )}
+            {/* {state.agents.length > 0 && <AgentPipeline agents={state.agents} />} */}
+            <MessageList 
+              messages={state.messages} 
+              activeAgent={state.agents.length > 0 ? state.agents[0]?.name : 'code native'}
+              activeModel={activeModel}
+            />
+
+            <StreamingOutput content={state.streamingContent} isStreaming={state.isStreaming} />
+
+            <ToolStatus tools={state.tools} />
+
+            {state.permissionRequest && (
+              <PermissionPrompt
+                command={state.permissionRequest.command}
+                onAllowOnce={() => handlePermissionResponse('allow')}
+                onAllowSession={() => handlePermissionResponse('allow_session')}
+                onDeny={() => handlePermissionResponse('deny')}
+              />
+            )}
+          </Box>
+
+          {dialogState ? (
+            <Box flexDirection="row" justifyContent="center" marginY={2}>
+              {dialogState.type === 'agents' && (
+                <SelectDialog
+                  title="Select agent"
+                  options={[
+                    { label: 'code native', value: 'code' },
+                    { label: 'search web', value: 'search' },
+                  ]}
+                  onSelect={() => { 
+                    setDialogState(null);
+                    // Add real logic for switching agents later
+                  }}
+                  onCancel={() => setDialogState(null)}
+                />
+              )}
+              {dialogState.type === 'models' && (
+                <SelectDialog
+                  title="Select model"
+                  options={[
+                    ...(availableModels.length > 0 ? availableModels : [{ label: 'Default', value: 'default' }]),
+                    { label: '➔ Connect another provider (Ctrl+A)', value: '__connect__' }
+                  ]}
+                  onSelect={(val) => { 
+                    if (val === '__connect__') {
+                      setDialogState({ type: 'connect_provider' });
+                    } else {
+                      setActiveModel(val);
+                      setDialogState(null);
+                    }
+                  }}
+                  onCancel={() => setDialogState(null)}
+                  onConnectProvider={() => setDialogState({ type: 'connect_provider' })}
+                />
+              )}
+              {dialogState.type === 'connect_provider' && (
+                <SelectDialog
+                  title="Connect a provider"
+                  options={[
+                    { label: 'OpenCode Zen (Recommended)', value: 'opencode' },
+                    { label: 'OpenAI (ChatGPT Plus/Pro or API key)', value: 'openai' },
+                    { label: 'Anthropic (API key)', value: 'anthropic' },
+                    { label: 'Gemini (API key)', value: 'gemini' },
+                    { label: 'Groq (API key)', value: 'groq' },
+                  ]}
+                  onSelect={(val) => { 
+                    setDialogState({ type: 'input_api_key', provider: val });
+                  }}
+                  onCancel={() => setDialogState(null)}
+                />
+              )}
+              {dialogState.type === 'input_api_key' && dialogState.provider && (
+                <InputDialog
+                  title={`Enter API Key for ${dialogState.provider}`}
+                  placeholder="Paste your API key here..."
+                  onSubmit={(key) => {
+                    setDialogState(null);
+                    if (key.trim()) {
+                      onSubmitPrompt(`/connect ${dialogState.provider} ${key.trim()}`, controller);
+                    }
+                  }}
+                  onCancel={() => setDialogState(null)}
+                />
+              )}
+            </Box>
+          ) : !state.permissionRequest ? (
+            <Box marginTop={1}>
+              <InputPrompt
+                onSubmit={handleSubmit}
+                isDisabled={state.isProcessing}
+                activeAgent={state.agents.length > 0 ? state.agents[0]?.name : AGENTS[selectedAgentIndex]}
+                activeModel={activeModel}
+                onSwitchAgent={() => setSelectedAgentIndex((i) => (i + 1) % AGENTS.length)}
+              />
+            </Box>
+          ) : null}
+
+          <Box marginTop={1}>
+            <StatusBar
+              tokenUsage={state.tokenUsage}
+              elapsedTime={elapsedStr}
+              toolCalls={state.toolCallCount}
+              model={activeModel}
+              workspaceName="yukt"
+              isProcessing={state.isProcessing}
+            />
+          </Box>
+        </>
+      )}
+    </Box>
+  );
+};

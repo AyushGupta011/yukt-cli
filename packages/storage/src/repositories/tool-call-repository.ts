@@ -1,0 +1,49 @@
+import { Database } from '../database.js';
+
+export interface ToolCallRecord {
+  id: string;
+  sessionId: string;
+  agentRunId?: string;
+  toolName: string;
+  input: string;
+  output?: string;
+  success: boolean;
+  durationMs: number;
+  createdAt: Date;
+}
+
+export class ToolCallRepository {
+  constructor(private db: Database) {}
+
+  create(record: Omit<ToolCallRecord, 'createdAt'>): void {
+    const stmt = this.db.getDb().prepare(`
+      INSERT INTO tool_calls (id, session_id, agent_run_id, tool_name, input, output, success, duration_ms, created_at)
+      VALUES (@id, @sessionId, @agentRunId, @toolName, @input, @output, @success, @durationMs, @createdAt)
+    `);
+
+    stmt.run({
+      ...record,
+      agentRunId: record.agentRunId || null,
+      output: record.output || null,
+      success: record.success ? 1 : 0,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  findBySessionId(sessionId: string): ToolCallRecord[] {
+    const stmt = this.db.getDb().prepare('SELECT * FROM tool_calls WHERE session_id = ? ORDER BY created_at ASC');
+    const rows = stmt.all(sessionId) as any[];
+
+    return rows.map(row => ({
+      id: row.id,
+      sessionId: row.session_id,
+      agentRunId: row.agent_run_id || undefined,
+      toolName: row.tool_name,
+      input: row.input,
+      output: row.output,
+      success: row.success === 1,
+      durationMs: row.duration_ms,
+      createdAt: new Date(row.created_at),
+    }));
+  }
+}

@@ -1,0 +1,48 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+.yukt/
+*.db
+*.db-journal
+.turbo/
+.cache/
+AUDIT.md
+CONTRIBUTING.md
+
+node_modules/
+.pnpm-store/
+dist/
+coverage/
+*.tgz
+*.tsbuildinfo
+.turbo/
+.cache/
+
+# secrets and local config
+.env
+.env.*
+!.env.example
+.yukt/
+credentials.json
+
+# lockfile policy: pnpm only
+package-lock.json
+
+# local data and logs
+*.db
+*.db-journal
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# scratch work
+scratch/

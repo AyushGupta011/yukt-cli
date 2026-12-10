@@ -1,0 +1,31 @@
+{
+  "name": "@yukt/tools",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "clean": "rimraf dist"
+  },
+  "dependencies": {
+    "@yukt/shared": "*",
+    "zod": "^3.23.8",
+    "pino": "^9.1.0",
+    "glob": "^10.4.1"
+  },
+  "devDependencies": {
+    "tsup": "^8.1.0",
+    "typescript": "^5.4.5",
+    "rimraf": "^5.0.7",
+    "@types/node": "^20.12.12"
+  }
+}
