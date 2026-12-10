@@ -72,10 +72,22 @@ describe('ToolGateway', () => {
     expect(() => gateway.register(makeTool('read_file'))).toThrow('already registered');
   });
 
-  it('executes a tool and returns result', async () => {
-    const gateway = new ToolGateway(new PolicyEngine());
+  it('denies unknown tools by default and executes allowed tools', async () => {
+    const policyEngine = new PolicyEngine();
+    const gateway = new ToolGateway(policyEngine);
     const tool = makeTool('echo');
     gateway.register(tool);
+
+    const denied = await gateway.execute('echo', { input: 'hello' }, makeContext());
+    expect(denied.success).toBe(false);
+    expect(denied.error).toMatch(/deny|denied/i);
+
+    policyEngine.addRule({
+      tool: 'echo',
+      pattern: '',
+      decision: 'allow',
+      reason: 'Explicitly allow test tool',
+    });
     const result = await gateway.execute('echo', { input: 'hello' }, makeContext());
     expect(result.success).toBe(true);
     expect(result.output).toBe('echo executed');
@@ -220,6 +232,7 @@ describe('ToolGateway output truncation & error propagation (HIGH-06)', () => {
 
   it('enforces ToolPolicy.maxOutputBytes with [truncated N bytes] marker', async () => {
     const policyEngine = new PolicyEngine();
+    policyEngine.addRule({ tool: 'big_out', pattern: '', decision: 'allow', reason: 'test' });
     const gateway = new ToolGateway(policyEngine);
     const bigTool = makeTool(
       'big_out',

@@ -5,6 +5,7 @@ import { ToolResult } from '@yukt/shared';
 import { resolveSafePath } from '../filesystem/path-security.js';
 import { PolicyEngine } from '../policy-engine.js';
 import { scrubEnv } from '../env-scrubber.js';
+import { executeInDockerSandbox } from './docker-sandbox.js';
 
 export const ExecuteCommandInput = z.object({
   command: z.string(),
@@ -36,7 +37,17 @@ export const executeCommandTool = (policyEngine: PolicyEngine): Tool => ({
 
     try {
       const safeCwd = resolveSafePath(cwd, context.workspaceDir);
-      
+
+      if (context.sandbox) {
+        return await executeInDockerSandbox({
+          command,
+          workspaceDir: safeCwd,
+          image: context.sandboxImage,
+          timeoutMs: timeout,
+          signal: context.signal,
+        });
+      }
+
       return new Promise((resolve) => {
         const proc = spawn(command, {
           shell: true,

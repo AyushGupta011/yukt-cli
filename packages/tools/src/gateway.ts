@@ -1,6 +1,57 @@
 import { Tool, ToolContext, PermissionAction, ToolSafetyGuard } from './types.js';
 import { PolicyDecision, PolicyEngine } from './policy-engine.js';
+import { isPrivilegedTool } from './permission-manager.js';
 import { ToolResult } from '@yukt/shared';
+
+const UNTRUSTED_TOOLS = new Set([
+  'web_fetch',
+  'read_file',
+  'search_code',
+  'execute_command',
+]);
+
+function isUntrustedOutputTool(tool: Tool, rawResult: ToolResult): boolean {
+  return (
+    UNTRUSTED_TOOLS.has(tool.name) ||
+    tool.name.startsWith('mcp__') ||
+    rawResult.metadata?.untrusted === true
+  );
+}
+
+function getUntrustedSourceCategory(
+  tool: Tool,
+): 'web' | 'repository' | 'command_output' | 'mcp' | 'tool_output' {
+  if (tool.name === 'web_fetch') return 'web';
+  if (tool.name === 'read_file' || tool.name === 'search_code') return 'repository';
+  if (tool.name === 'execute_command') return 'command_output';
+  if (tool.name.startsWith('mcp__')) return 'mcp';
+  return 'tool_output';
+}
+
+function wrapDelimitedUntrustedOutput(
+  text: string,
+  sourceLabel: string,
+  detection?: { suspicious: boolean; patterns: string[] },
+  maxBytes?: number,
+): string {
+  const escaped = text.replace(/<\/untrusted_content>/gi, '&lt;/untrusted_content&gt;');
+  const warningAttr = detection?.suspicious
+    ? ` warning="PROMPT_INJECTION_DETECTED:${detection.patterns.join(',')}"`
+    : '';
+  const safeSource = sourceLabel.replace(/"/g, "'");
+  const prefix = `<untrusted_content source="${safeSource}"${warningAttr}>\n`;
+  const suffix = '\n</untrusted_content>';
+
+  if (maxBytes && maxBytes > 0) {
+    const wrapperOverhead = Buffer.byteLength(prefix + suffix, 'utf8');
+    if (wrapperOverhead < maxBytes) {
+      const innerBudget = maxBytes - wrapperOverhead;
+      const boundedInner = truncateUtf8ToMaxBytes(escaped, innerBudget);
+      return `${prefix}${boundedInner}${suffix}`;
+    }
+  }
+  return `${prefix}${escaped}${suffix}`;
+}
 
 function truncateUtf8ToMaxBytes(text: string, maxBytes: number): string {
   if (maxBytes <= 0 || !text) return text;
@@ -80,16 +131,62 @@ export class ToolGateway {
     return Array.from(this.tools.values());
   }
 
-  private finalizeResult(result: ToolResult, maxOutputBytes?: number): ToolResult {
+  private finalizeResult(
+    result: ToolResult,
+    maxOutputBytes?: number,
+    untrustedMeta?: {
+      wrap: boolean;
+      sourceLabel: string;
+      sourceCategory: 'web' | 'repository' | 'command_output' | 'mcp' | 'tool_output';
+      toolName: string;
+      context?: ToolContext;
+    },
+  ): ToolResult {
     let output = result.output;
     let error = result.error;
+    let metadata = result.metadata ? { ...result.metadata } : undefined;
 
     if (this.safety) {
       output = output ? this.safety.validateOutput(output) : output;
       error = error ? this.safety.validateOutput(error) : error;
     }
 
-    if (maxOutputBytes && maxOutputBytes > 0 && output) {
+    if (untrustedMeta?.wrap && output) {
+      const detection = this.safety?.inspectUntrustedContent?.(
+        output,
+        untrustedMeta.sourceCategory,
+      );
+      if (detection?.suspicious) {
+        if (untrustedMeta.context) {
+          untrustedMeta.context.injectionTainted = true;
+          untrustedMeta.context.permissions.setInjectionTainted?.(true);
+          untrustedMeta.context.logger.warn(
+            {
+              toolName: untrustedMeta.toolName,
+              source: untrustedMeta.sourceLabel,
+              patterns: detection.patterns,
+            },
+            'Prompt injection pattern detected in untrusted tool output',
+          );
+          untrustedMeta.context.onInjectionDetected?.({
+            toolName: untrustedMeta.toolName,
+            source: untrustedMeta.sourceLabel,
+            patterns: detection.patterns,
+          });
+        }
+        metadata = {
+          ...metadata,
+          injectionDetected: true,
+          injectionPatterns: detection.patterns,
+        };
+      }
+      output = wrapDelimitedUntrustedOutput(
+        output,
+        untrustedMeta.sourceLabel,
+        detection,
+        maxOutputBytes,
+      );
+    } else if (maxOutputBytes && maxOutputBytes > 0 && output) {
       output = truncateUtf8ToMaxBytes(output, maxOutputBytes);
     }
 
@@ -97,6 +194,7 @@ export class ToolGateway {
       ...result,
       output,
       error,
+      metadata,
     };
   }
 
@@ -118,10 +216,13 @@ export class ToolGateway {
         ? parsedInput
         : {}) as Record<string, unknown>;
 
-      // 1. PolicyEngine evaluation (including custom rules, git_push/git_commit, command policy)
+      // 1. PolicyEngine evaluation (including .yukt/policy.yaml, git_push/git_commit, command policy, default-deny unknown)
       const evaluated = this.policyEngine.evaluateWithReason(tool, parsedInput, context.workspaceDir);
       let decision: PolicyDecision = evaluated.decision;
       let decisionReason: string | undefined = evaluated.reason;
+      const forceAskFromPolicy = Boolean(evaluated.explicitRule && evaluated.decision === 'ask');
+      const allowBypassedDefaultAsk = Boolean(evaluated.explicitRule && evaluated.decision === 'allow');
+
       if (decision === 'block' || decision === 'deny') {
         context.onPolicyDecision?.({ toolName: tool.name, decision, reason: decisionReason });
         const msg = evaluated.reason
@@ -179,36 +280,65 @@ export class ToolGateway {
               durationMs: Date.now() - startTime,
             };
           }
-          if (cmdCheck.action === 'ask') {
+          if (cmdCheck.action === 'ask' && !allowBypassedDefaultAsk) {
             decision = 'ask';
             decisionReason = cmdCheck.reason || decisionReason;
           }
         }
       }
 
+      // 3. Injection-taint lock: if a prior untrusted tool flagged prompt injection,
+      // prevent auto-approval (including YAML `allow` rules) on subsequent privileged tools
+      const tainted = Boolean(context.injectionTainted || context.permissions.isInjectionTainted?.());
+      if (tainted) {
+        context.permissions.setInjectionTainted?.(true);
+      }
+      if (tainted && decision === 'allow' && isPrivilegedTool(tool)) {
+        decision = 'ask';
+        decisionReason = 'Prompt injection detected earlier in session; auto-approval disabled.';
+      }
+
       context.onPolicyDecision?.({ toolName: tool.name, decision, reason: decisionReason });
 
-      // 3. User / mode permission check
+      // 4. User / mode permission check
       let permissionAction: PermissionAction = 'allow';
       if (decision === 'ask') {
-        permissionAction = await context.permissions.check(tool, parsedInput);
+        permissionAction = await context.permissions.check(tool, parsedInput, {
+          workspaceDir: context.workspaceDir,
+          forceAsk: forceAskFromPolicy || tainted,
+        });
         if (permissionAction === 'deny' || permissionAction === 'block') {
           context.onPolicyDecision?.({
             toolName: tool.name,
             decision: permissionAction,
-            reason: 'User denied permission',
+            reason: tainted
+              ? 'Denied due to active prompt-injection taint lock'
+              : 'User denied permission',
           });
           return {
             success: false,
             output: '',
-            error: 'Execution denied by user.',
+            error: tainted
+              ? 'Execution blocked/denied: prompt injection was detected in untrusted output and auto-approval is disabled.'
+              : 'Execution denied by user.',
             durationMs: Date.now() - startTime,
           };
         }
       }
 
       const rawResult = await tool.execute(parsedInput, context);
-      return this.finalizeResult(rawResult, tool.policy.maxOutputBytes);
+      const wrapUntrusted = isUntrustedOutputTool(tool, rawResult);
+      const sourceLabel =
+        (typeof rawResult.metadata?.source === 'string' && rawResult.metadata.source) ||
+        tool.name;
+
+      return this.finalizeResult(rawResult, tool.policy.maxOutputBytes, {
+        wrap: wrapUntrusted,
+        sourceLabel,
+        sourceCategory: getUntrustedSourceCategory(tool),
+        toolName: tool.name,
+        context,
+      });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unknown error occurred.';
       const safeMessage = this.safety ? this.safety.validateOutput(message) : message;
