@@ -84,9 +84,9 @@ describe('Phase 2 AgentRuntime tool error propagation and schema integration', (
     await harness.run('Check tools');
 
     const tools = harness.fakeModel.recordedRequests[0]?.tools ?? [];
-    expect(tools.length).toBe(14); // 13 default tools + custom_complex
+    expect(tools.length).toBe(16); // 15 default tools (incl. web_fetch & todo) + custom_complex
 
-    // Verify all 13 default tools are present with valid JSON Schema object definitions
+    // Verify all 15 default tools are present with valid JSON Schema object definitions
     const defaultNames = [
       'read_file',
       'write_file',
@@ -95,6 +95,8 @@ describe('Phase 2 AgentRuntime tool error propagation and schema integration', (
       'search_files',
       'search_code',
       'execute_command',
+      'web_fetch',
+      'todo',
       'git_status',
       'git_diff',
       'git_log',
