@@ -1,5 +1,4 @@
 import { AppContext } from '../bootstrap/index.js';
-import { Tool } from '@yukt/tools';
 
 export interface SlashCommand {
   description: string;
@@ -39,7 +38,7 @@ export const COMMANDS: Record<string, SlashCommand> = {
 
   '/connect': {
     description: 'Add a provider API key (e.g. /connect anthropic sk-...)',
-    handler: async (args, context) => {
+    handler: async (args, _context) => {
       const parts = args.trim().split(' ');
       if (parts.length < 2) return 'Usage: /connect <provider> <api-key>';
       const [provider, apiKey] = parts;
@@ -105,7 +104,7 @@ export const COMMANDS: Record<string, SlashCommand> = {
 
   '/plan': {
     description: 'Show the current task plan',
-    handler: async (_args, context) => {
+    handler: async (_args, _context) => {
       // Context doesn't hold task state directly; this is per-run
       return 'No active plan. Start a task first.';
     }

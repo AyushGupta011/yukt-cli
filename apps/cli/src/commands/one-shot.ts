@@ -22,7 +22,7 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
     process.exit(1);
   }
 
-  const { agents, agentRuntime, createAgentContext } = appContext;
+  const { agents, createAgentContext } = appContext;
   const supervisor = agents.get('supervisor') as SupervisorAgent;
 
   if (!supervisor) {

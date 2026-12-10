@@ -1,11 +1,11 @@
 import React from 'react';
+import { randomUUID } from 'crypto';
 import { render } from 'ink';
 import path from 'path';
 import { App, AppController } from '@yukt/tui';
 import { bootstrap, AppContext } from '../bootstrap/index.js';
 import { handleCommand } from './slash-commands.js';
 import { SupervisorAgent } from '@yukt/agents';
-import { YuktEvent } from '@yukt/shared';
 import { Tool } from '@yukt/tools';
 
 export interface InteractiveOptions {
@@ -94,7 +94,7 @@ export async function startInteractive(options: InteractiveOptions) {
       // Handle slash command
       handleCommand(prompt, appContext).then((output) => {
         if (output) {
-          controller.addMessage({ role: 'assistant', content: output });
+          controller.addMessage({ id: randomUUID(), role: 'assistant', content: output });
         }
       });
       return;
@@ -103,7 +103,7 @@ export async function startInteractive(options: InteractiveOptions) {
     // Run agent pipeline
     controller.setProcessing(true);
     controller.clearStream();
-    controller.addMessage({ role: 'user', content: prompt });
+    controller.addMessage({ id: randomUUID(), role: 'user', content: prompt });
 
     // Pipeline runs silently — no agent status display
 
@@ -128,7 +128,7 @@ export async function startInteractive(options: InteractiveOptions) {
         } else {
           // Move final output to messages
           controller.clearStream();
-          controller.addMessage({ role: 'assistant', content: result.output });
+          controller.addMessage({ id: randomUUID(), role: 'assistant', content: result.output });
         }
       } catch (err: any) {
         controller.setProcessing(false);

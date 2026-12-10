@@ -1,4 +1,3 @@
-import path from 'path';
 import { randomUUID } from 'crypto';
 import { ConfigManager, FileCredentialStore } from '@yukt/config';
 import { Database } from '@yukt/storage';
@@ -25,6 +24,7 @@ import {
 import {
   InputSafetyFilter,
   OutputSafetyFilter,
+  SecretDetector,
   CommandClassifier,
   WorkspaceGuard,
   PromptInjectionDetector,
@@ -185,7 +185,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   // ─── 6. Safety Layer ─────────────────────────────────────────────────────
   const safetyLayer = new SafetyLayer(
     new InputSafetyFilter(),
-    new OutputSafetyFilter(),
+    new OutputSafetyFilter(new SecretDetector()),
     new CommandClassifier(),
     new WorkspaceGuard(directory),
     new PromptInjectionDetector(),
