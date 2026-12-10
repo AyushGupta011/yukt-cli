@@ -7,7 +7,7 @@ import { load as loadYaml } from 'js-yaml';
 import { z } from 'zod';
 import { ContextBuilder, ContextMemory } from '@yukt/context';
 import { Agent, AgentContext, AgentRuntime } from '@yukt/core';
-import { FakeModel, ScriptedResponse } from '@yukt/models';
+import { FakeModel, FakeResponse } from '@yukt/models';
 import {
   BudgetEnforcer,
   CommandClassifier,
@@ -312,7 +312,7 @@ async function runSingleEvalTask(
         app.db?.close();
       }
     } else {
-      const scripted: ScriptedResponse[] = (task.fakeResponses ?? [{ content: 'Done.' }]).map((r) => ({
+      const scripted: FakeResponse[] = (task.fakeResponses ?? [{ content: 'Done.' }]).map((r) => ({
         content: r.content,
         toolCalls: r.toolCalls?.map(
           (tc): ToolCall => ({
