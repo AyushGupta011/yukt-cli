@@ -6,8 +6,8 @@ import {
   LLMProvider,
   ModelCapabilities,
   ProviderError,
-  CancellationError,
 } from '../types.js';
+import { fetchWithRetry } from '../http-transport.js';
 import { Message, ModelInfo, ToolCall } from '@yukt/shared';
 
 interface GeminiPart {
@@ -203,12 +203,12 @@ export class GeminiProvider implements LLMProvider {
     const url = `${this.baseUrl}/models/${request.model}:generateContent`;
     const payload = this.buildPayload(request);
 
-    const res = await this.fetchWithRetry(url, {
+    const res = await fetchWithRetry(url, {
       method: 'POST',
       headers: this.getHeaders(),
       body: JSON.stringify(payload),
       signal: request.signal,
-    });
+    }, this.id);
 
     const data = (await res.json()) as {
       candidates?: Array<{
@@ -262,12 +262,12 @@ export class GeminiProvider implements LLMProvider {
     const url = `${this.baseUrl}/models/${request.model}:streamGenerateContent?alt=sse`;
     const payload = this.buildPayload(request);
 
-    const res = await this.fetchWithRetry(url, {
+    const res = await fetchWithRetry(url, {
       method: 'POST',
       headers: this.getHeaders(),
       body: JSON.stringify(payload),
       signal: request.signal,
-    });
+    }, this.id);
 
     if (!res.body) throw new ProviderError('No body', this.id);
 
@@ -346,25 +346,6 @@ export class GeminiProvider implements LLMProvider {
       yield { type: 'done' };
     } finally {
       reader.releaseLock();
-    }
-  }
-
-  private async fetchWithRetry(url: string, options: RequestInit): Promise<Response> {
-    try {
-      const response = await fetch(url, options);
-      if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        throw new ProviderError(
-          `HTTP ${response.status}: ${text}`,
-          this.id,
-          response.status === 429 || response.status >= 500,
-        );
-      }
-      return response;
-    } catch (error: unknown) {
-      if (error instanceof Error && error.name === 'AbortError') throw new CancellationError();
-      if (error instanceof ProviderError) throw error;
-      throw new ProviderError(`Network error: ${String(error)}`, this.id, true);
     }
   }
 }

@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './http-transport.js';
 export * from './provider-registry.js';
 export * from './model-registry.js';
 export * from './model-router.js';

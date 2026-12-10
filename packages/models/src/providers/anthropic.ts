@@ -5,8 +5,8 @@ import {
   LLMProvider,
   ModelCapabilities,
   ProviderError,
-  CancellationError,
 } from '../types.js';
+import { fetchWithRetry } from '../http-transport.js';
 import { Message, ModelInfo, ToolCall } from '@yukt/shared';
 
 type AnthropicContentBlock =
@@ -168,7 +168,7 @@ export class AnthropicProvider implements LLMProvider {
       })),
     };
 
-    const res = await this.fetchWithRetry(`${this.baseUrl}/messages`, {
+    const res = await fetchWithRetry(`${this.baseUrl}/messages`, {
       method: 'POST',
       headers: {
         'x-api-key': this.apiKey,
@@ -177,7 +177,7 @@ export class AnthropicProvider implements LLMProvider {
       },
       body: JSON.stringify(payload),
       signal: request.signal,
-    });
+    }, this.id);
 
     const data = (await res.json()) as {
       content?: Array<{
@@ -245,7 +245,7 @@ export class AnthropicProvider implements LLMProvider {
       })),
     };
 
-    const res = await this.fetchWithRetry(`${this.baseUrl}/messages`, {
+    const res = await fetchWithRetry(`${this.baseUrl}/messages`, {
       method: 'POST',
       headers: {
         'x-api-key': this.apiKey,
@@ -254,7 +254,7 @@ export class AnthropicProvider implements LLMProvider {
       },
       body: JSON.stringify(payload),
       signal: request.signal,
-    });
+    }, this.id);
 
     if (!res.body) throw new ProviderError('No response body', this.id, false);
 
@@ -360,25 +360,6 @@ export class AnthropicProvider implements LLMProvider {
       }
     } finally {
       reader.releaseLock();
-    }
-  }
-
-  private async fetchWithRetry(url: string, options: RequestInit): Promise<Response> {
-    try {
-      const response = await fetch(url, options);
-      if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        throw new ProviderError(
-          `HTTP ${response.status}: ${text}`,
-          this.id,
-          response.status === 429 || response.status >= 500,
-        );
-      }
-      return response;
-    } catch (error: unknown) {
-      if (error instanceof Error && error.name === 'AbortError') throw new CancellationError();
-      if (error instanceof ProviderError) throw error;
-      throw new ProviderError(`Network error: ${String(error)}`, this.id, true);
     }
   }
 }
