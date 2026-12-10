@@ -251,7 +251,8 @@ export abstract class BaseOpenAICompatibleProvider implements LLMProvider {
                     type: 'tool_call_start',
                     toolCall: {
                       id: tc.id,
-                      name: tc.function.name,
+                      index: tc.index,
+                      name: tc.function?.name,
                       arguments: {}
                     }
                   };
@@ -260,8 +261,10 @@ export abstract class BaseOpenAICompatibleProvider implements LLMProvider {
                   yield {
                     type: 'tool_call_delta',
                     toolCall: {
-                      name: tc.function?.name || '',
-                      arguments: tc.function.arguments as any
+                      id: tc.id,
+                      index: tc.index,
+                      name: tc.function?.name || undefined,
+                      arguments: tc.function.arguments as string
                     }
                   };
                 }

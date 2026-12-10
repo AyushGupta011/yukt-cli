@@ -205,6 +205,7 @@ export class AnthropicProvider implements LLMProvider {
                     type: 'tool_call_start',
                     toolCall: {
                       id: currentToolCallId,
+                      index: event.index,
                       name: currentToolName,
                       arguments: {}
                     }
@@ -218,8 +219,10 @@ export class AnthropicProvider implements LLMProvider {
                   yield {
                     type: 'tool_call_delta',
                     toolCall: {
+                      id: currentToolCallId,
+                      index: event.index,
                       name: currentToolName,
-                      arguments: event.delta.partial_json as any
+                      arguments: event.delta.partial_json as string
                     }
                   };
                 }

@@ -419,6 +419,43 @@ describe('Phase 1B security and core-loop hardening', () => {
     });
 
     it.todo('handles Ctrl+C / AbortSignal without orphaned tool calls');
-    it.todo('assembles streaming tool-call arguments by id/index when delta chunks omit name');
+
+    it('assembles streaming tool-call arguments by id/index when delta chunks omit name', async () => {
+      harness = createTestRuntime({
+        workspaceFiles: {
+          'a.txt': 'alpha-content',
+          'b.txt': 'beta-content',
+        },
+        limits: { maxAgentIterations: 5, maxToolCalls: 10 },
+        budgetLimits: { maxAgentIterations: 5, maxToolCalls: 10 },
+        fakeModel: {
+          omitDeltaName: true,
+          responses: [
+            {
+              chunkSize: 4,
+              toolCalls: [
+                { id: 'call_alpha', name: 'read_file', arguments: { path: 'a.txt' } },
+                { id: 'call_beta', name: 'read_file', arguments: { path: 'b.txt' } },
+              ],
+            },
+            {
+              content: 'Both files read successfully.',
+            },
+          ],
+        },
+      });
+
+      const res = await harness.run('Read both files');
+      expect(res.status).toBe('completed');
+      expect(res.output.trim()).toBe('Both files read successfully.');
+
+      const secondReqMessages = harness.fakeModel.recordedRequests[1]?.messages ?? [];
+      const toolMsgs = secondReqMessages.filter((m) => m.role === 'tool');
+      expect(toolMsgs).toHaveLength(2);
+      expect(toolMsgs[0]?.toolCallId).toBe('call_alpha');
+      expect(toolMsgs[0]?.content).toContain('alpha-content');
+      expect(toolMsgs[1]?.toolCallId).toBe('call_beta');
+      expect(toolMsgs[1]?.content).toContain('beta-content');
+    });
   });
 });

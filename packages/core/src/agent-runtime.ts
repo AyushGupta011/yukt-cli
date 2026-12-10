@@ -1,6 +1,6 @@
 import { ToolGateway } from '@yukt/tools';
-import { ToolDefinition, GenerateRequest } from '@yukt/models';
-import { BudgetExceededError, Message, AgentResult } from '@yukt/shared';
+import { ToolDefinition, GenerateRequest, GenerateResponse } from '@yukt/models';
+import { BudgetExceededError, Message, AgentResult, ToolCall } from '@yukt/shared';
 import { AgentContext, Agent, EventBus } from './types.js';
 
 /**
@@ -248,13 +248,31 @@ export class AgentRuntime {
     request: GenerateRequest,
     context: AgentContext,
     onChunk: (content: string) => void
-  ): Promise<import('@yukt/models').GenerateResponse> {
+  ): Promise<GenerateResponse> {
     let content = '';
-    const toolCalls: any[] = [];
+    const toolCalls: ToolCall[] = [];
     const toolCallBuffers: Record<string, string> = {};
+    const indexToId = new Map<number, string>();
     let inputTokens = 0;
     let outputTokens = 0;
-    let finishReason: any = 'stop';
+    let finishReason: GenerateResponse['finishReason'] = 'stop';
+
+    const finalizeToolCallBuffers = (): void => {
+      for (const tc of toolCalls) {
+        const buffer = toolCallBuffers[tc.id];
+        if (buffer && Object.keys(tc.arguments).length === 0) {
+          try {
+            const parsed: unknown = JSON.parse(buffer);
+            tc.arguments =
+              parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                ? (parsed as Record<string, unknown>)
+                : {};
+          } catch {
+            tc.arguments = {};
+          }
+        }
+      }
+    };
 
     try {
       const stream = context.provider.stream(request);
@@ -274,45 +292,66 @@ export class AgentRuntime {
             break;
           case 'tool_call_start':
             if (event.toolCall?.id && event.toolCall.name) {
-              toolCalls.push({ id: event.toolCall.id, name: event.toolCall.name, arguments: {} });
+              const initialArgs =
+                event.toolCall.arguments &&
+                typeof event.toolCall.arguments === 'object' &&
+                !Array.isArray(event.toolCall.arguments)
+                  ? event.toolCall.arguments
+                  : {};
+              toolCalls.push({
+                id: event.toolCall.id,
+                name: event.toolCall.name,
+                arguments: initialArgs,
+              });
               toolCallBuffers[event.toolCall.id] = '';
+              const tcIndex = event.toolCall.index ?? toolCalls.length - 1;
+              indexToId.set(tcIndex, event.toolCall.id);
             }
             break;
-          case 'tool_call_delta':
-            if (event.toolCall?.name) {
-              const existing = toolCalls.find(tc => tc.name === event.toolCall!.name);
-              if (existing && event.toolCall.id) {
-                toolCallBuffers[existing.id] = (toolCallBuffers[existing.id] || '') + (event.toolCall.arguments || '');
+          case 'tool_call_delta': {
+            let targetId = event.toolCall?.id;
+            if (!targetId && event.toolCall?.index !== undefined) {
+              targetId = indexToId.get(event.toolCall.index);
+            }
+            if (!targetId && event.toolCall?.name) {
+              targetId = toolCalls.find((tc) => tc.name === event.toolCall?.name)?.id;
+            }
+            if (!targetId && toolCalls.length > 0) {
+              targetId = toolCalls[toolCalls.length - 1]!.id;
+            }
+            if (targetId && event.toolCall?.arguments !== undefined) {
+              if (typeof event.toolCall.arguments === 'string') {
+                toolCallBuffers[targetId] =
+                  (toolCallBuffers[targetId] || '') + event.toolCall.arguments;
+              } else if (
+                typeof event.toolCall.arguments === 'object' &&
+                !Array.isArray(event.toolCall.arguments)
+              ) {
+                const target = toolCalls.find((tc) => tc.id === targetId);
+                if (target) {
+                  target.arguments = event.toolCall.arguments;
+                }
               }
             }
             break;
+          }
           case 'tool_call_end':
-            // Parse accumulated JSON for each tool call
-            for (const tc of toolCalls) {
-              const buffer = toolCallBuffers[tc.id];
-              if (buffer && typeof tc.arguments !== 'object') {
-                try { tc.arguments = JSON.parse(buffer); } catch { tc.arguments = {}; }
-              }
-            }
+            finalizeToolCallBuffers();
             break;
           case 'usage':
             inputTokens += event.usage?.inputTokens || 0;
             outputTokens += event.usage?.outputTokens || 0;
             break;
           case 'done':
-            // Parse any remaining tool call argument buffers
-            for (const tc of toolCalls) {
-              const buffer = toolCallBuffers[tc.id];
-              if (buffer && Object.keys(tc.arguments).length === 0) {
-                try { tc.arguments = JSON.parse(buffer); } catch { tc.arguments = {}; }
-              }
-            }
+            finalizeToolCallBuffers();
             finishReason = toolCalls.length > 0 ? 'tool_calls' : 'stop';
             break;
         }
       }
-    } catch (err: any) {
+      finalizeToolCallBuffers();
+    } catch (err: unknown) {
       // If streaming fails, fall back to non-streaming
+      void err;
       return await context.provider.generate(request);
     }
 
