@@ -1,214 +1,165 @@
-# Yukt — Autonomous Coding Intelligence CLI
+# Yukt CLI
 
-<p align="center">
-  <b>An open-source, multi-model agentic coding assistant that runs in your terminal.</b><br/>
-  Yukt uses a supervisor/sub-agent architecture to plan, code, test, debug, and review — all autonomously.
-</p>
+**Safety-first, multi-provider, measurable terminal coding agent built in TypeScript.**
 
-<p align="center">
-  <img src="https://img.shields.io/badge/license-MIT-blue.svg" />
-  <img src="https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen" />
-  <img src="https://img.shields.io/badge/TypeScript-5.7-blue" />
-</p>
+![Yukt CLI Demo](https://placehold.co/960x480/0f172a/e2e8f0?text=Yukt+CLI+Demo+GIF+Placeholder)
+
+Yukt is a terminal coding intelligence CLI featuring a bounded tool loop, declarative YAML permission policies, workspace & shell sandboxing, SQLite session persistence with safe `/undo`, context compaction, MCP tool integration, and a built-in deterministic evaluation harness.
 
 ---
 
 ## Features
 
-- 🤖 **Multi-agent pipeline** — Planner → Coder → Tester → Debugger → Reviewer
-- 🔌 **9 LLM providers** — Anthropic, OpenAI, Gemini, Groq, Ollama, NVIDIA, and more
-- 🛠️ **Rich toolset** — read/write/edit files, search code, execute shell commands, git operations
-- 🔒 **Safety layer** — prompt injection detection, workspace guard, secret scrubbing, budget limits
-- 💬 **Interactive TUI** — streaming output, live agent pipeline, permission prompts
-- 🚀 **One-shot mode** — `yukt "add unit tests to auth.ts"` and walk away
-- 📦 **Monorepo** — clean package architecture for easy extension
+- **Bounded Agent Runtime:** Configurable caps for steps (`maxSteps`), tool calls, tokens, USD cost (`maxCostUsd`), and wall time, plus cooperative `SIGINT`/`Esc` cancellation without orphaned tool calls (exit `130`).
+- **Defense-in-Depth Safety:** Canonical `realpath` + `path.relative` workspace isolation, sensitive file blocking (`.env*`, `*.pem`, `id_rsa*`, `credentials.json`, `~/.ssh`, `~/.yukt`), AST-like shell command segment/wrapper/redirect parsing, allowlist child-env scrubbing, SSRF-hardened `web_fetch`, secret redaction (`OutputSafetyFilter`), untrusted-content wrapping with prompt-injection taint locks, and optional `--sandbox` Docker isolation.
+- **Policy Control (`policy.yaml`):** Schema-validated project (`.yukt/policy.yaml`) and user (`~/.yukt/policy.yaml`) `allow | ask | deny` rules with interactive *once / session / deny* approvals and `yukt policy check`.
+- **Multi-Provider + Local Free Inference:** OpenAI, Anthropic, Google Gemini (`x-goog-api-key` header), Groq, NVIDIA NIM, Ollama (local/free), and any custom OpenAI-compatible `baseURL`, with transient-only HTTP retries, `ModelRouter` fallback chains, and per-model USD cost tracking.
+- **Persistence, Traces & Safe Undo:** SQLite checkpoints (`~/.yukt/sessions.db`), idempotent `yukt --resume`, non-destructive shadow git snapshots (`/undo`, `/diff`), and redacted JSONL session traces (`~/.yukt/logs/<sessionId>.jsonl`, `yukt stats`).
+- **Headless & MCP:** `yukt run "<task>" --json` for automation and `@modelcontextprotocol/sdk` stdio MCP server integration.
+- **Built-in Eval Harness:** YAML tasks + temp repo fixtures, 9 graders (`tests_pass`, `file_contains`, `file_unchanged`, `tool_sequence`, `tool_not_used`, `max_steps`, `max_cost`, `regex`, `llm_judge`), multi-trial stats, provider comparison matrix, and CI `--compare` regression gates.
 
 ---
 
-## Installation
+## Installation & Quickstart
 
-### From npm (when published)
+### Run with `npx` or Install Globally (`npm`)
 
 ```bash
+# Run directly with npx (Node >= 20 required)
+npx yukt --help
+
+# Or install globally
 npm install -g yukt
+yukt --version
 ```
 
-### From source
+### Free Local Quickstart with Ollama (Zero API Cost)
 
 ```bash
-git clone https://github.com/your-org/yukt-cli
-cd yukt-cli
-pnpm install
-pnpm build
-npm link apps/cli
+# 1. Start Ollama locally (https://ollama.com) and pull a coding model
+ollama pull qwen2.5-coder:7b
+
+# 2. Launch Yukt in local/free mode (no API keys required; $0 cost)
+yukt --free
+```
+
+### Bring Your Own API Key (BYOK)
+
+Prefer `${ENV_VAR}` references so raw secrets are never saved to disk:
+
+```bash
+# Export your provider key in your shell
+export GROQ_API_KEY="gsk_..."
+
+# Register provider referencing the environment variable
+yukt provider add --type groq --id groq --api-key-env GROQ_API_KEY
+
+# Or add any OpenAI-compatible endpoint
+yukt provider add --type openai-compatible --id openrouter --base-url https://openrouter.ai/api/v1 --api-key-env OPENROUTER_API_KEY
+
+# Verify connectivity & list models
+yukt provider test groq
+yukt models
 ```
 
 ---
 
-## Quick Start
-
-### 1. Set your API key
+## Usage Overview
 
 ```bash
-# Anthropic Claude (recommended)
-export ANTHROPIC_API_KEY=sk-ant-...
-
-# Or OpenAI
-export OPENAI_API_KEY=sk-...
-
-# Or Google Gemini
-export GEMINI_API_KEY=AIza...
-
-# Or Groq (free tier available)
-export GROQ_API_KEY=gsk_...
-
-# Or use local Ollama (no key needed)
-# ollama serve
-```
-
-### 2. Run interactively
-
-```bash
+# Interactive TUI
 yukt
+yukt --mode ask                 # Prompt on every mutating tool/command
+yukt --sandbox                  # Isolate execute_command inside Docker (--network=none)
+yukt --resume                   # Resume latest session idempotently
+
+# Non-interactive headless automation
+yukt run "Fix failing test in src/math.ts" --yes --max-steps 8 --max-cost 0.25 --json
+
+# Inspect policy decision, sessions, and telemetry stats
+yukt policy check "npm test && git push origin main"
+yukt sessions
+yukt stats
+
+# Run evaluation suite & baseline regression gate
+yukt eval run --suite evals/tasks --trials 2 --compare evals/baseline.json
+yukt eval matrix --providers openai/gpt-4o-mini,groq/llama-3.3-70b-versatile --trials 3
 ```
-
-### 3. Run a one-shot task
-
-```bash
-yukt "add error handling to all async functions in src/"
-yukt "write unit tests for the UserService class" --model claude-3-5-sonnet-20241022
-yukt "refactor the database layer to use connection pooling" --mode ask
-```
-
----
-
-## CLI Options
-
-```
-yukt [prompt] [directory]
-
-Options:
-  --model <model>     Model to use (e.g. claude-3-5-sonnet-20241022)
-  --free              Use free/local models only (Ollama, Groq free tier)
-  --resume <id>       Resume a previous session
-  --mode <mode>       Execution mode: ask | edit | auto (default: edit)
-  --debug             Enable verbose debug output
-  -V, --version       Show version
-  -h, --help          Show help
-```
-
----
-
-## Slash Commands (Interactive Mode)
-
-| Command | Description |
-|---------|-------------|
-| `/help` | Show all commands |
-| `/model <id>` | Switch the active model |
-| `/models` | List all available models |
-| `/connect <provider> <key>` | Save an API key |
-| `/provider` | Check provider health |
-| `/status` | Show session info |
-| `/agents` | List agents and roles |
-| `/tools` | List available tools |
-| `/diff` | Show git diff of session changes |
-| `/git <cmd>` | Run a git command |
-| `/test` | Run the project's test suite |
-| `/checkpoints` | Show recent git commits |
-| `/undo` | Undo last commit (git reset --soft HEAD~1) |
-| `/settings` | Show current configuration |
-| `/clear` | Clear context |
-| `/exit` | Exit yukt |
-
----
-
-## Configuration
-
-Yukt stores global config in `~/.yukt/config.json`:
-
-```json
-{
-  "defaultModel": "claude-3-5-sonnet-20241022",
-  "mode": "edit",
-  "providers": [],
-  "limits": {
-    "maxToolCalls": 100,
-    "maxAgentIterations": 3,
-    "maxRuntimeSeconds": 1800
-  }
-}
-```
-
-Project-specific config can be placed in `.yukt/config.json` in your project root. It is merged with the global config.
 
 ---
 
 ## Architecture
 
+```mermaid
+flowchart TD
+  CLI["apps/cli (yukt)\ninteractive | run --json | eval | provider | policy"] --> Config["@yukt/config\n~/.yukt config & credentials.json"]
+  CLI --> Boot["Bootstrap & Router\n@yukt/models + @yukt/mcp"]
+  CLI --> Storage["@yukt/storage\nSQLite checkpoints, sessions, traces"]
+  Boot --> Models["ModelRouter\nPrimary + fallback chain + retry transport"]
+  Models --> Providers["Providers\nOpenAI, Anthropic, Gemini, Groq, NVIDIA, Ollama, OpenAI-Compatible"]
+  CLI --> Runtime["@yukt/core AgentRuntime\nLoop + BudgetEnforcer + AbortController + Undo snapshots"]
+  Runtime --> Context["@yukt/context\njs-tiktoken meter + tool clearing + pair-safe compaction"]
+  Runtime --> Gateway["@yukt/tools ToolGateway\nPolicyEngine + zod JSON Schema + MCP bridge"]
+  Gateway --> Safety["@yukt/safety\nPathGuard + Sensitive files + Command parser + OutputSafetyFilter + Injection taint"]
+  Gateway --> BuiltinTools["Built-in Tools\nread/write/edit/delete, glob, search_code, bash (optional Docker sandbox), web_fetch (SSRF), todo"]
+  CLI --> TUI["@yukt/tui\nInk UI, DiffViewer, Todo panel, Token/Cost meter"]
 ```
-apps/
-  cli/                 — Entry point (Commander.js CLI)
-packages/
-  agents/              — Planner, Coder, Tester, Debugger, Reviewer, Researcher
-  core/                — AgentRuntime, AgentContext, EventBus wiring
-  models/              — LLM providers + model registry + router
-  tools/               — File system, shell, git tools + ToolGateway
-  safety/              — Prompt injection, workspace guard, budget limits
-  context/             — Context builder, workspace scanner, memory
-  storage/             — SQLite session persistence
-  config/              — Config manager, credentials store
-  shared/              — Shared types, EventBus
-  tui/                 — Ink-based TUI components
-```
+
+For package-level details, see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
+
+---
+
+## Safety Model
+
+Yukt defaults to **`ask`** (or explicit interactive approval depending on `--mode`), restricts file access to the canonical workspace root (`realpath` + `path.relative`), blocks sensitive credential files (`.env*`, `*.pem`, `id_rsa*`, `credentials.json`, `~/.ssh`, `~/.yukt`), parses shell command chains/subshells/redirections per segment, scrubs child environment variables to an explicit allowlist, wraps untrusted outputs with taint locks, and redacts secrets before logs or prompts are emitted.
+
+Read the complete threat model and credential storage tradeoffs in [docs/SECURITY.md](./docs/SECURITY.md), and the resolved Phase 0 audit in [docs/AUDIT.md](./docs/AUDIT.md).
+
+---
+
+## Deterministic Eval Baseline
+
+Measured on the built-in 22-task suite ([evals/tasks](./evals/tasks)) with scripted deterministic `FakeModel` (`--trials 2`, stored in [evals/baseline.json](./evals/baseline.json)):
+
+| Suite | Tasks | Trials / Task | Passed | Pass Rate | Avg Steps | Avg Simulated Cost | Gate Thresholds |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `evals/tasks` (`fake` provider) | 22 | 2 | 22 / 22 | 100.0% | 2.45 | `$0.000350` | Pass drop `<= 5%`, Cost rise `<= 20%` |
 
 ---
 
 ## Supported Providers
 
-| Provider | Models | Key Env Var |
-|----------|--------|-------------|
-| Anthropic | Claude 3.5 Sonnet/Haiku, Claude 3 Opus | `ANTHROPIC_API_KEY` |
-| OpenAI | GPT-4o, GPT-4o-mini | `OPENAI_API_KEY` |
-| Google Gemini | Gemini 1.5 Pro/Flash | `GEMINI_API_KEY` |
-| Groq | Llama 3.1, Mixtral | `GROQ_API_KEY` |
-| Ollama | Any local model | `OLLAMA_URL` (default: localhost:11434) |
-| NVIDIA NIM | Llama, Mistral | `NVIDIA_API_KEY` |
+| Provider Type | Key / Endpoint Env Var | Notes |
+| :--- | :--- | :--- |
+| `ollama` | `OLLAMA_URL` (default `http://localhost:11434/v1`) | Free local inference |
+| `openai` | `OPENAI_API_KEY` | GPT-4o / o-series / GPT-4.1 |
+| `anthropic` | `ANTHROPIC_API_KEY` | Grouped `tool_result` content blocks |
+| `gemini` | `GEMINI_API_KEY` | Header-only `x-goog-api-key` auth |
+| `groq` | `GROQ_API_KEY` | Fast Llama / Mixtral inference |
+| `nvidia` | `NVIDIA_API_KEY` | NVIDIA NIM OpenAI-compatible models |
+| `openai-compatible` | Custom via `--base-url` | OpenRouter, vLLM, LM Studio, Together, etc. |
+
+---
+
+## Known Limitations
+
+- **OS Process Isolation Requires `--sandbox`:** Running `execute_command` without `--sandbox` executes approved binaries under your OS user permissions; enable `--sandbox` (Docker) for untrusted codebases.
+- **Plaintext Credentials on Windows:** `~/.yukt/credentials.json` uses POSIX `0600` on Linux/macOS, which has no direct equivalent on Windows NTFS ACLs — prefer `--api-key-env VAR_NAME` (`${ENV_VAR}` references).
+- **No Built-In Tree-Sitter Repo Map:** Context selection currently relies on `@yukt/context` workspace scanning, relevance ranking, and `.gitignore` filtering rather than tree-sitter AST symbol maps.
+- **TUI Command Palette Labels:** `CommandPalette` includes a few planned slash labels (`/copy`, `/debug`, `/editor`, `/export`, `/fork`) that remain unimplemented in interactive mode.
 
 ---
 
 ## Development
 
 ```bash
-# Install deps
-pnpm install
-
-# Build all packages in dependency order
-pnpm build
-
-# Watch mode (all packages)
-pnpm dev
-
-# Type check
-pnpm typecheck
-
-# Lint
+pnpm install --frozen-lockfile
 pnpm lint
-
-# Run tests
+pnpm typecheck
+pnpm build
 pnpm test
-
-# Run a specific package
-npm run build -w @yukt/core
+pnpm test:security
+pnpm test:e2e
 ```
 
----
-
-## Contributing
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md).
-
----
-
-## License
-
-MIT — see [LICENSE](./LICENSE).
+See [CONTRIBUTING.md](./CONTRIBUTING.md), [CHANGELOG.md](./CHANGELOG.md), and [LICENSE](./LICENSE).

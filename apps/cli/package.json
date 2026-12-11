@@ -5,6 +5,17 @@
   "description": "Yukt — Autonomous Coding Intelligence CLI",
   "author": "Yukt Contributors",
   "license": "MIT",
+  "keywords": [
+    "cli",
+    "ai",
+    "coding-agent",
+    "terminal",
+    "mcp",
+    "evals"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "bin": {
     "yukt": "./dist/index.js"
   },
