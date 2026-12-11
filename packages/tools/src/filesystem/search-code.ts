@@ -5,6 +5,7 @@ import { glob } from 'glob';
 import { GitIgnoreFilter } from '@yukt/context';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
+import { assertSafeGlobPattern } from './glob-safety.js';
 import { isPathWithinWorkspace, isSensitiveFile, resolveSafePath } from './path-security.js';
 
 export const SearchCodeInput = z.object({
@@ -71,6 +72,9 @@ export const searchCodeTool: Tool = {
     const startTime = Date.now();
     const { query, path, caseSensitive, maxResults, filePattern } = SearchCodeInput.parse(input);
     try {
+      if (filePattern !== undefined) {
+        assertSafeGlobPattern(filePattern);
+      }
       const safePath = resolveSafePath(path, context.workspaceDir);
 
       const rootGitIgnore = new GitIgnoreFilter(context.workspaceDir);

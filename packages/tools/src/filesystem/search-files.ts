@@ -3,6 +3,7 @@ import * as pathMod from 'path';
 import { glob } from 'glob';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
+import { assertSafeGlobPattern } from './glob-safety.js';
 import { isPathWithinWorkspace, isSensitiveFile, resolveSafePath } from './path-security.js';
 
 export const SearchFilesInput = z.object({
@@ -28,6 +29,7 @@ export const searchFilesTool: Tool = {
     const startTime = Date.now();
     const { pattern, path, maxResults } = SearchFilesInput.parse(input);
     try {
+      assertSafeGlobPattern(pattern);
       const safePath = resolveSafePath(path, context.workspaceDir);
       
       const files = await glob(pattern, {

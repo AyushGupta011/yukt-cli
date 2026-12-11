@@ -328,4 +328,36 @@ describe('search_code without shell: true (MED-04)', () => {
     expect(caseInsensitive.success).toBe(true);
     expect(caseInsensitive.output).toContain('src/other.txt:1:HELLO world');
   });
+
+  it('caps glob pattern length and brace-nesting depth in search_files, search_code, and list_directory', async () => {
+    const ws = makeTempWorkspace();
+    await fsp.writeFile(path.join(ws, 'sample.ts'), 'export const a = 1;\n', 'utf8');
+    const ctx = makeContext({ workspaceDir: ws });
+
+    const deepBrace = '{a,{b,{c,{d,e}}}}*.ts';
+    const tooLong = `${'a'.repeat(520)}.ts`;
+    const manyBraces = '{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}.ts';
+
+    const { searchFilesTool } = await import('./filesystem/search-files.js');
+    const { listDirectoryTool } = await import('./filesystem/list-directory.js');
+
+    for (const bad of [deepBrace, tooLong, manyBraces]) {
+      const r1 = await searchFilesTool.execute({ pattern: bad }, ctx);
+      expect(r1.success).toBe(false);
+      expect(r1.error).toMatch(/exceeds maximum|Glob pattern/i);
+
+      const r2 = await searchCodeTool.execute({ query: 'export', filePattern: bad }, ctx);
+      expect(r2.success).toBe(false);
+      expect(r2.error).toMatch(/exceeds maximum|Glob pattern/i);
+
+      const r3 = await listDirectoryTool.execute({ path: '.', pattern: bad }, ctx);
+      expect(r3.success).toBe(false);
+      expect(r3.error).toMatch(/exceeds maximum|Glob pattern/i);
+    }
+
+    const okBrace = '{sample,other}.{ts,js}';
+    const okRes = await searchFilesTool.execute({ pattern: okBrace }, ctx);
+    expect(okRes.success).toBe(true);
+    expect(okRes.output).toContain('sample.ts');
+  });
 });

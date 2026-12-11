@@ -3,13 +3,23 @@ import * as fs from 'fs/promises';
 import * as pathMod from 'path';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
+import { assertSafeGlobPattern } from './glob-safety.js';
 import { canonicalizePath, resolveSafePath, isIgnoredPath, isPathWithinWorkspace, isSensitiveFile } from './path-security.js';
 
 export const ListDirectoryInput = z.object({
   path: z.string(),
   recursive: z.boolean().optional().default(false),
   maxDepth: z.number().optional().default(3),
+  pattern: z.string().optional(),
 });
+
+function simpleGlobMatch(target: string, pattern: string): boolean {
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*/g, '.*')
+    .replace(/\?/g, '.');
+  return new RegExp(`^${escaped}$`, 'i').test(target);
+}
 
 export const listDirectoryTool: Tool = {
   name: 'list_directory',
@@ -26,8 +36,11 @@ export const listDirectoryTool: Tool = {
   },
   async execute(input: unknown, context: ToolContext): Promise<ToolResult> {
     const startTime = Date.now();
-    const { path, recursive, maxDepth } = ListDirectoryInput.parse(input);
+    const { path, recursive, maxDepth, pattern } = ListDirectoryInput.parse(input);
     try {
+      if (pattern !== undefined) {
+        assertSafeGlobPattern(pattern);
+      }
       const canonicalWorkspace = canonicalizePath(context.workspaceDir);
       const safePath = resolveSafePath(path, context.workspaceDir);
       
@@ -42,7 +55,10 @@ export const listDirectoryTool: Tool = {
           if (isSensitiveFile(fullPath)) continue;
           const relPath = pathMod.relative(canonicalWorkspace, fullPath);
           if (isIgnoredPath(relPath)) continue;
-          results.push(relPath + (entry.isDirectory() ? '/' : ''));
+          const normalizedRel = relPath.replace(/\\/g, '/');
+          if (!pattern || simpleGlobMatch(entry.name, pattern) || simpleGlobMatch(normalizedRel, pattern)) {
+            results.push(relPath + (entry.isDirectory() ? '/' : ''));
+          }
           if (recursive && entry.isDirectory()) {
             await walk(fullPath, depth + 1);
           }

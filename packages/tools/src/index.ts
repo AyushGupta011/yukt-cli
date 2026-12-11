@@ -10,6 +10,7 @@ export * from './filesystem/edit-file.js';
 export * from './filesystem/list-directory.js';
 export * from './filesystem/search-files.js';
 export * from './filesystem/search-code.js';
+export * from './filesystem/glob-safety.js';
 export * from './filesystem/path-security.js';
 export * from './terminal/execute-command.js';
 export * from './terminal/docker-sandbox.js';
