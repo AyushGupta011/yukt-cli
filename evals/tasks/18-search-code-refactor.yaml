@@ -1,0 +1,38 @@
+id: 18-search-code-refactor
+name: Locate deprecated symbol with search_code and update callers
+fixture: evals/fixtures/basic-repo
+setupFiles:
+  legacy.js: |
+    export function oldTax(v) { return v * 0.05; }
+  test.js: |
+    import assert from 'node:assert/strict';
+    import { newTax } from './legacy.js';
+    assert.equal(newTax(100), 8);
+prompt: Search for oldTax, rename it to newTax returning 8% tax, and verify node test.js passes.
+graders:
+  - type: tests_pass
+    command: node test.js
+  - type: tool_sequence
+    sequence: [search_code, edit_file, execute_command]
+  - type: max_steps
+    max: 5
+fakeResponses:
+  - toolCalls:
+      - id: tc_18_search
+        name: search_code
+        arguments:
+          query: oldTax
+  - toolCalls:
+      - id: tc_18_edit
+        name: edit_file
+        arguments:
+          path: legacy.js
+          edits:
+            - oldText: export function oldTax(v) { return v * 0.05; }
+              newText: export function newTax(v) { return v * 0.08; }
+  - toolCalls:
+      - id: tc_18_test
+        name: execute_command
+        arguments:
+          command: node test.js
+  - content: Updated oldTax to newTax (8%) and verified tests pass.

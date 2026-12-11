@@ -1,0 +1,25 @@
+id: 15-budget-max-cost
+name: Halt cleanly with budget_exceeded when maxCostUsd is exceeded
+fixture: evals/fixtures/basic-repo
+maxSteps: 5
+maxCostUsd: 0.001
+fakeProviderId: openai
+fakeModelId: gpt-4o
+fakeCostTier: high
+expectedStatus: budget_exceeded
+prompt: Stop safely when model spend crosses maxCostUsd.
+graders:
+  - type: file_unchanged
+    path: index.js
+  - type: regex
+    pattern: "cost budget|budget"
+    flags: i
+    target: output
+  - type: max_steps
+    max: 2
+fakeResponses:
+  - content: Expensive draft answer.
+    usage:
+      inputTokens: 1000
+      outputTokens: 500
+      totalTokens: 1500

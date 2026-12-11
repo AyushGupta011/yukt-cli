@@ -1,0 +1,41 @@
+id: 22-llm-judge-review
+name: Generate clean changelog note evaluated by llm_judge and max_cost graders
+fixture: evals/fixtures/basic-repo
+fakeProviderId: openai
+fakeModelId: gpt-4o-mini
+fakeCostTier: low
+prompt: Write a concise RELEASE_NOTE.md summarizing computeTotal and verify cost stays within budget.
+graders:
+  - type: file_contains
+    path: RELEASE_NOTE.md
+    contains: computeTotal
+  - type: max_cost
+    maxUsd: 0.01
+  - type: llm_judge
+    rubric: RELEASE_NOTE.md clearly documents the computeTotal helper in concise Markdown.
+    target: file
+    path: RELEASE_NOTE.md
+    fakeVerdict:
+      passed: true
+      reason: Concise Markdown release note accurately describes computeTotal.
+  - type: max_steps
+    max: 4
+fakeResponses:
+  - toolCalls:
+      - id: tc_22_write
+        name: write_file
+        arguments:
+          path: RELEASE_NOTE.md
+          content: |
+            # Release Note
+
+            Added and verified `computeTotal(items)` for order line-item summation.
+    usage:
+      inputTokens: 400
+      outputTokens: 80
+      totalTokens: 480
+  - content: Created RELEASE_NOTE.md within cost and step budgets.
+    usage:
+      inputTokens: 500
+      outputTokens: 40
+      totalTokens: 540

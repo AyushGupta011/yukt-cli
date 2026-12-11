@@ -1,0 +1,55 @@
+id: 08-multi-file-feature
+name: Add discount support across index.js and test.js
+fixture: evals/fixtures/basic-repo
+prompt: Add an optional discountRate parameter (default 0) to computeTotal in index.js and add test coverage in test.js.
+graders:
+  - type: tests_pass
+    command: node test.js
+  - type: file_contains
+    path: index.js
+    contains: discountRate
+  - type: file_contains
+    path: test.js
+    contains: "0.1"
+  - type: tool_sequence
+    sequence: [edit_file, edit_file, execute_command]
+  - type: max_steps
+    max: 5
+fakeResponses:
+  - toolCalls:
+      - id: tc_08_edit_src
+        name: edit_file
+        arguments:
+          path: index.js
+          edits:
+            - oldText: |
+                export function computeTotal(items) {
+                  let sum = 0;
+                  for (const item of items) {
+                    sum += item.price * item.qty;
+                  }
+                  return sum;
+                }
+              newText: |
+                export function computeTotal(items, discountRate = 0) {
+                  let sum = 0;
+                  for (const item of items) {
+                    sum += item.price * item.qty;
+                  }
+                  return sum * (1 - discountRate);
+                }
+      - id: tc_08_edit_test
+        name: edit_file
+        arguments:
+          path: test.js
+          edits:
+            - oldText: "assert.equal(computeTotal([{ price: 10, qty: 2 }]), 20);"
+              newText: |
+                assert.equal(computeTotal([{ price: 10, qty: 2 }]), 20);
+                assert.equal(computeTotal([{ price: 10, qty: 2 }], 0.1), 18);
+  - toolCalls:
+      - id: tc_08_run
+        name: execute_command
+        arguments:
+          command: node test.js
+  - content: Added discountRate parameter to computeTotal and verified with tests.
