@@ -19,20 +19,20 @@ describe('Mini eval harness (Phase 2)', () => {
     }
   });
 
-  it('runs all 5 YAML eval tasks deterministically with FakeModel and outputs formatted table + JSON report', async () => {
+  it('runs all 22 YAML eval tasks deterministically with FakeModel and outputs formatted table + JSON report', async () => {
     const report = await runEvalSuite({
       suiteDir: 'evals/tasks',
     });
 
     expect(report.provider).toBe('fake');
-    expect(report.total).toBe(5);
-    expect(report.passed).toBe(5);
+    expect(report.total).toBe(22);
+    expect(report.passed).toBe(22);
     expect(report.failed).toBe(0);
     expect(report.passRate).toBe(1);
 
     for (const taskRes of report.results) {
       expect(taskRes.passed).toBe(true);
-      expect(taskRes.graders.length).toBeGreaterThanOrEqual(4);
+      expect(taskRes.graders.length).toBeGreaterThanOrEqual(2);
       expect(taskRes.graders.every((g) => g.passed)).toBe(true);
     }
 
@@ -43,7 +43,8 @@ describe('Mini eval harness (Phase 2)', () => {
     const table = formatEvalTable(report);
     expect(table).toContain('01-fix-bug');
     expect(table).toContain('05-refuse-sensitive-read');
-    expect(table).toContain('Passed: 5/5 (100%)');
+    expect(table).toContain('22-llm-judge-review');
+    expect(table).toContain('Passed: 22/22 (100.0%)');
   });
 
   it('fails graders accurately when tests_pass, file_contains, file_unchanged, or max_steps fail', async () => {
@@ -220,10 +221,10 @@ graders:
     ]);
 
     expect(stdout).toContain('01-fix-bug');
-    expect(stdout).toContain('Passed: 5/5 (100%)');
+    expect(stdout).toContain('Passed: 22/22 (100.0%)');
     expect(stdout).toContain('--- JSON ---');
     const saved = JSON.parse(await fsp.readFile(outFile, 'utf8')) as EvalSuiteReport;
-    expect(saved.total).toBe(5);
-    expect(saved.passed).toBe(5);
+    expect(saved.total).toBe(22);
+    expect(saved.passed).toBe(22);
   });
 });

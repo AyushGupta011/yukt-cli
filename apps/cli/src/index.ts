@@ -2,7 +2,7 @@ import { Command } from 'commander';
 import { APP_VERSION, APP_NAME } from '@yukt/shared';
 import { startInteractive } from './commands/interactive.js';
 import { runOneShot } from './commands/one-shot.js';
-import { runEvalCommand } from './commands/eval.js';
+import { runEvalCommand, runEvalMatrixCommand } from './commands/eval.js';
 import {
   runProviderAddCommand,
   runProviderListCommand,
@@ -154,6 +154,8 @@ evalCmd
   .option('--suite <path>', 'Path to eval tasks directory', 'evals/tasks')
   .option('--provider <provider>', 'Provider ID to evaluate (defaults to deterministic FakeModel)')
   .option('--model <model>', 'Model ID when using --provider')
+  .option('--trials <n>', 'Number of trials per task', (v) => Number.parseInt(v, 10), 1)
+  .option('--compare <file>', 'Compare against a baseline JSON report and enforce regression gate')
   .option('--output <file>', 'Write JSON results to a file')
   .option('--json', 'Output JSON only')
   .action(async (options) => {
@@ -161,6 +163,23 @@ evalCmd
       await runEvalCommand(options);
     } catch (err) {
       console.error('Eval failed:', err);
+      process.exit(1);
+    }
+  });
+
+evalCmd
+  .command('matrix')
+  .description('Compare eval results across multiple providers')
+  .requiredOption('--providers <list>', 'Comma-separated providers (e.g. fake,groq,ollama)')
+  .option('--suite <path>', 'Path to eval tasks directory', 'evals/tasks')
+  .option('--trials <n>', 'Number of trials per task', (v) => Number.parseInt(v, 10), 1)
+  .option('--output <file>', 'Write JSON results to a file')
+  .option('--json', 'Output JSON only')
+  .action(async (options) => {
+    try {
+      await runEvalMatrixCommand(options);
+    } catch (err) {
+      console.error('Eval matrix failed:', err);
       process.exit(1);
     }
   });
