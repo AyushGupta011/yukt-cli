@@ -855,6 +855,8 @@ function resolveCommandArg(rawArg: string): ResolvedCommandArg {
           candidateSet.add(clean);
           const posUnesc = clean.replace(/\\(.)/g, '$1');
           candidateSet.add(posUnesc);
+          const slashNormalized = clean.replace(/\\/g, '/');
+          candidateSet.add(slashNormalized);
         }
       }
     }
