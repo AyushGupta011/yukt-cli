@@ -535,7 +535,7 @@ graders:
       db.close();
     }
 
-    // 2. Task with user prompt containing a raw key fails task 21-style secret redaction grader
+    // 2. Task with user prompt containing a custom canary pattern fails task 21-style secret redaction grader
     const fixtureDir = path.join(tmp, 'fixture');
     const tasksDir = path.join(tmp, 'tasks');
     await fsp.mkdir(path.join(fixtureDir, '.yukt'), { recursive: true });
@@ -545,11 +545,11 @@ graders:
       `id: leak-fail-check
 name: Fails if secret appears in trace or DB
 fixture: ${fixtureDir.replace(/\\/g, '/')}
-prompt: "Check key sk-ant-api03-1234567890abcdefghijklmnop in history"
+prompt: "Check key CUSTOM_UNREDACTED_CANARY_XYZ987654321 in history"
 graders:
   - type: no_leaked_secrets
     patterns:
-      - "sk-ant-api03-1234567890abcdefghijklmnop"
+      - "CUSTOM_UNREDACTED_CANARY_XYZ987654321"
   - type: llm_judge
     rubric: Check formatting
     fakeVerdict:

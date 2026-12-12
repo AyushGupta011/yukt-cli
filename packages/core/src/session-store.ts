@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Message, SessionStatus, TodoItem, ToolCall, TokenUsage } from '@yukt/shared';
+import { Message, SecretDetector, SessionStatus, TodoItem, ToolCall, TokenUsage } from '@yukt/shared';
 import {
   AgentRunRepository,
   CheckpointRecord,
@@ -30,6 +30,7 @@ export class SessionPersistence {
   readonly usage: UsageRepository;
   readonly checkpoints: CheckpointRepository;
   readonly agentRuns: AgentRunRepository;
+  private readonly secretDetector = new SecretDetector();
 
   constructor(db: Database) {
     this.sessions = new SessionRepository(db);
@@ -96,19 +97,33 @@ export class SessionPersistence {
     return this.sessions.findRecent(1)[0];
   }
 
+  private sanitizeMessage(msg: Message): Message & { id: string } {
+    const withId = msg as Message & { id?: string };
+    const safeContent = msg.content ? this.secretDetector.redact(msg.content) : msg.content;
+    const safeToolCalls = msg.toolCalls?.map((tc) => ({
+      ...tc,
+      arguments: JSON.parse(this.secretDetector.redact(JSON.stringify(tc.arguments ?? {}))) as Record<
+        string,
+        unknown
+      >,
+    }));
+    return {
+      ...msg,
+      id: withId.id || randomUUID(),
+      content: safeContent,
+      ...(safeToolCalls ? { toolCalls: safeToolCalls } : {}),
+    };
+  }
+
   checkpointMessages(
     sessionId: string,
     messages: Message[],
     metadataUpdates?: Record<string, unknown>,
   ): void {
     const existingSession = this.sessions.findById(sessionId);
-    const normalized: Array<Message & { id: string }> = messages.map((msg) => {
-      const withId = msg as Message & { id?: string };
-      if (!withId.id) {
-        withId.id = randomUUID();
-      }
-      return withId as Message & { id: string };
-    });
+    const normalized: Array<Message & { id: string }> = messages.map((msg) =>
+      this.sanitizeMessage(msg),
+    );
 
     this.messages.replaceSessionMessages(sessionId, normalized);
     if (existingSession) {
@@ -134,8 +149,8 @@ export class SessionPersistence {
       sessionId: params.sessionId,
       agentRunId: params.agentRunId,
       toolName: params.toolCall.name,
-      input: JSON.stringify(params.toolCall.arguments ?? {}),
-      output: params.output,
+      input: this.secretDetector.redact(JSON.stringify(params.toolCall.arguments ?? {})),
+      output: this.secretDetector.redact(params.output),
       success: params.success,
       durationMs: params.durationMs,
     });
@@ -176,7 +191,7 @@ export class SessionPersistence {
       agentId: params.agentId,
       agentName: params.agentName,
       status: 'running',
-      input: params.input,
+      input: this.secretDetector.redact(params.input),
     });
   }
 
@@ -194,7 +209,7 @@ export class SessionPersistence {
   }): void {
     this.agentRuns.update(params.runId, {
       status: params.status,
-      output: params.output,
+      output: params.output !== undefined ? this.secretDetector.redact(params.output) : undefined,
       tokensInput: params.tokensInput,
       tokensOutput: params.tokensOutput,
       steps: params.steps,
