@@ -87,8 +87,10 @@ export class GitIgnoreFilter {
   }
 
   isIgnored(filePath: string): boolean {
+    const normalizedWorkspace = this.workspaceDir.replace(/\\/g, '/');
+    const normalizedFile = filePath.replace(/\\/g, '/');
     const relativePath = path
-      .relative(this.workspaceDir, filePath)
+      .relative(normalizedWorkspace, normalizedFile)
       .replace(/\\/g, '/')
       .replace(/^\.\//, '');
 
