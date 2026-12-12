@@ -77,17 +77,17 @@ function formatMcpContent(result: { content?: unknown; isError?: unknown }): str
  * Builds a dynamic Zod schema from a JSON Schema object so MCP tools validate
  * required fields cleanly while still accepting provider-supplied parameters.
  */
-function buildInputZodSchema(jsonSchema?: Record<string, unknown>): z.ZodSchema {
+function buildInputZodSchema(jsonSchema?: Record<string, unknown>): z.ZodType {
   if (!jsonSchema || jsonSchema.type !== 'object') {
-    return z.record(z.unknown());
+    return z.record(z.string(), z.unknown());
   }
   const properties = (jsonSchema.properties ?? {}) as Record<string, Record<string, unknown>>;
   const required = new Set(
     Array.isArray(jsonSchema.required) ? (jsonSchema.required as string[]) : [],
   );
-  const shape: Record<string, z.ZodTypeAny> = {};
+  const shape: Record<string, z.ZodType> = {};
   for (const [key, prop] of Object.entries(properties)) {
-    let field: z.ZodTypeAny;
+    let field: z.ZodType;
     switch (prop?.type) {
       case 'string':
         field = z.string();
@@ -103,7 +103,7 @@ function buildInputZodSchema(jsonSchema?: Record<string, unknown>): z.ZodSchema 
         field = z.array(z.unknown());
         break;
       case 'object':
-        field = z.record(z.unknown());
+        field = z.record(z.string(), z.unknown());
         break;
       default:
         field = z.unknown();

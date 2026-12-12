@@ -41,22 +41,22 @@ export const ModelPricingEntrySchema = z.object({
 export const YuktConfigSchema = z.object({
   defaultModel: z.string().optional(),
   mode: z.enum(['ask', 'edit', 'auto']).default('edit'),
-  limits: LimitsSchema.default({}),
-  context: ContextConfigSchema.default({}),
-  permissions: PermissionsConfigSchema.default({}),
+  limits: LimitsSchema.prefault({}),
+  context: ContextConfigSchema.prefault({}),
+  permissions: PermissionsConfigSchema.prefault({}),
   providers: z.array(ProviderConfigSchema).default([]),
-  pricing: z.record(ModelPricingEntrySchema).default({}),
+  pricing: z.record(z.string(), ModelPricingEntrySchema).default({}),
   mcp: z.object({
     servers: z.array(
       z.object({
         name: z.string(),
         command: z.string(),
         args: z.array(z.string()).default([]),
-        env: z.record(z.string()).default({}),
+        env: z.record(z.string(), z.string()).default({}),
         enabled: z.boolean().default(true),
       })
     ).default([]),
-  }).default({}),
+  }).prefault({}),
 });
 
 export type YuktConfig = z.infer<typeof YuktConfigSchema>;

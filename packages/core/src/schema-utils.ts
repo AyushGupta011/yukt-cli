@@ -1,13 +1,13 @@
-import type { ZodTypeAny } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { z } from 'zod';
 
 /**
  * Converts a Zod schema to a plain JSON Schema object suitable for LLM tool definitions.
  */
-export function zodSchemaToJsonSchema(schema: ZodTypeAny): Record<string, unknown> {
+export function zodSchemaToJsonSchema(schema: z.ZodType): Record<string, unknown> {
   try {
-    const converted = zodToJsonSchema(schema, {
-      $refStrategy: 'none',
+    const converted = z.toJSONSchema(schema, {
+      io: 'input',
+      unrepresentable: 'any',
     }) as Record<string, unknown>;
     const { $schema: _ignored, ...rest } = converted;
     if (!rest.type && !rest.anyOf && !rest.oneOf && !rest.allOf) {

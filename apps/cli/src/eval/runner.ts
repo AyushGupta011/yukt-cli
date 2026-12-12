@@ -33,7 +33,7 @@ import { bootstrap } from '../bootstrap/index.js';
 const ScriptedToolCallSchema = z.object({
   id: z.string(),
   name: z.string(),
-  arguments: z.record(z.unknown()).default({}),
+  arguments: z.record(z.string(), z.unknown()).default({}),
 });
 
 const UsageSchema = z.object({
@@ -91,7 +91,7 @@ export const EvalTaskSchema = z.object({
   name: z.string(),
   fixture: z.string(),
   prompt: z.string(),
-  setupFiles: z.record(z.string()).optional(),
+  setupFiles: z.record(z.string(), z.string()).optional(),
   setupPolicyYaml: z.string().optional(),
   maxSteps: z.number().int().positive().optional().default(10),
   maxCostUsd: z.number().positive().optional(),
@@ -106,14 +106,14 @@ export const EvalTaskSchema = z.object({
       assistantMessage: z.string().optional(),
       toolCalls: z.array(ScriptedToolCallSchema),
       alreadyCompletedToolCallIds: z.array(z.string()),
-      prePopulatedOutputs: z.record(z.string()).default({}),
+      prePopulatedOutputs: z.record(z.string(), z.string()).default({}),
     })
     .optional(),
   fakeProviderId: z.string().optional(),
   fakeModelId: z.string().optional(),
   fakeCostTier: z.enum(['free', 'local', 'low', 'medium', 'high', 'unknown']).optional(),
   pricing: z
-    .record(z.object({ inputPer1M: z.number().nonnegative(), outputPer1M: z.number().nonnegative() }))
+    .record(z.string(), z.object({ inputPer1M: z.number().nonnegative(), outputPer1M: z.number().nonnegative() }))
     .optional(),
   graders: z.array(GraderSchema).min(1),
   fakeResponses: z.array(ScriptedResponseSchema).optional(),

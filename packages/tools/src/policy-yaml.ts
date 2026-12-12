@@ -7,7 +7,7 @@ import { z } from 'zod';
 export const PolicyRuleYamlSchema = z.object({
   tool: z.string().min(1, 'Rule "tool" must be a non-empty string'),
   action: z.enum(['allow', 'ask', 'deny'], {
-    errorMap: () => ({ message: 'Rule "action" must be one of: allow, ask, deny' }),
+    error: 'Rule "action" must be one of: allow, ask, deny',
   }),
   command: z.string().optional(),
   path: z.string().optional(),

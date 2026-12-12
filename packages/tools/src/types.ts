@@ -1,4 +1,4 @@
-import { ZodSchema } from 'zod';
+import { z } from 'zod';
 import { TodoItem, ToolResult, ToolPolicy, YuktLogger } from '@yukt/shared';
 
 export interface ToolContext {
@@ -23,7 +23,7 @@ export interface ToolContext {
 export interface Tool {
   name: string;
   description: string;
-  inputSchema: ZodSchema;
+  inputSchema: z.ZodType;
   jsonSchemaOverride?: Record<string, unknown>;
   policy: ToolPolicy;
   execute(input: unknown, context: ToolContext): Promise<ToolResult>;
