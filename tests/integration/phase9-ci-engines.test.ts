@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = path.resolve(process.cwd());
 
-describe('Phase 9.5: Package engines and CI workflow Node.js matrix compatibility', () => {
-  it('declares Node >= 20.19.0 / 22.13+ engines matching vitest 4, vite 8, and eslint 10', () => {
+describe('Phase 9/9b: Package engines and CI workflow Node.js matrix compatibility', () => {
+  it('keeps strict dev engines at monorepo root and sets apps/cli engines to the minimum required by runtime deps', () => {
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
       engines?: { node?: string };
     };
@@ -13,12 +13,12 @@ describe('Phase 9.5: Package engines and CI workflow Node.js matrix compatibilit
       fs.readFileSync(path.join(ROOT, 'apps', 'cli', 'package.json'), 'utf8'),
     ) as {
       engines?: { node?: string };
+      dependencies?: Record<string, string>;
     };
 
-    expect(rootPkg.engines?.node).toContain('20.19.0');
-    expect(rootPkg.engines?.node).toContain('22.13.0');
-    expect(cliPkg.engines?.node).toContain('20.19.0');
-    expect(cliPkg.engines?.node).toContain('22.13.0');
+    expect(rootPkg.engines?.node).toBe('^20.19.0 || ^22.13.0 || >=24.0.0');
+    expect(cliPkg.engines?.node).toBe('20 || >=22');
+    expect(cliPkg.engines?.node).not.toContain('20.19.0');
   });
 
   it('configures CI to test on both Node 20 LTS+ and Node 22 and uses compliant node-version in all workflows', () => {

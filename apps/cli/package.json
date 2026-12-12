@@ -14,7 +14,7 @@
     "evals"
   ],
   "engines": {
-    "node": "^20.19.0 || ^22.13.0 || >=24.0.0"
+    "node": "20 || >=22"
   },
   "bin": {
     "yukt": "./dist/index.js"
