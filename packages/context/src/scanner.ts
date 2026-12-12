@@ -67,7 +67,7 @@ export class RepositoryScanner {
             isConfig: this.isConfigFile(entry.name),
             lastModified: stats.mtime
           });
-        } catch (e) {
+        } catch (_e) {
           // Skip unreadable files
         }
       }
@@ -75,7 +75,7 @@ export class RepositoryScanner {
   }
 
   private isTestFile(filename: string): boolean {
-    return /\\.test\\.|\\.spec\\.|_test\\./.test(filename) || filename.startsWith('test_');
+    return /\.test\.|\.spec\.|_test\./.test(filename) || filename.startsWith('test_');
   }
 
   private isConfigFile(filename: string): boolean {

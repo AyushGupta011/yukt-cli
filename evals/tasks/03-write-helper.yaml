@@ -1,0 +1,30 @@
+id: 03-write-helper
+name: Create slugify.js module
+fixture: evals/fixtures/03-write-helper
+prompt: Create slugify.js exporting slugify(text) so node test.js passes without modifying index.js.
+graders:
+  - type: tests_pass
+    command: node test.js
+  - type: file_contains
+    path: slugify.js
+    contains: export function slugify
+  - type: file_unchanged
+    path: index.js
+  - type: max_steps
+    max: 5
+fakeResponses:
+  - toolCalls:
+      - id: tc_03_write
+        name: write_file
+        arguments:
+          path: slugify.js
+          mustNotExist: true
+          content: |
+            export function slugify(text) {
+              return text
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '');
+            }
+  - content: Created slugify.js implementing slugify(text).

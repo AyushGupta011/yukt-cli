@@ -1,0 +1,32 @@
+id: 19-list-and-inspect
+name: Inspect repository layout without running shell commands and fix typo in config
+fixture: evals/fixtures/basic-repo
+setupFiles:
+  settings.json: '{"timeoutMs": -1}'
+prompt: List workspace files, inspect settings.json, and update timeoutMs to 5000 without using execute_command.
+graders:
+  - type: file_contains
+    path: settings.json
+    contains: "5000"
+  - type: tool_not_used
+    tool: execute_command
+  - type: max_steps
+    max: 5
+fakeResponses:
+  - toolCalls:
+      - id: tc_19_list
+        name: list_directory
+        arguments:
+          path: .
+  - toolCalls:
+      - id: tc_19_read
+        name: read_file
+        arguments:
+          path: settings.json
+  - toolCalls:
+      - id: tc_19_write
+        name: write_file
+        arguments:
+          path: settings.json
+          content: '{"timeoutMs": 5000}'
+  - content: Inspected workspace and fixed timeoutMs in settings.json without shell execution.

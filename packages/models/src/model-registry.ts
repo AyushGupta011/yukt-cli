@@ -22,12 +22,10 @@ export class ModelRegistry {
   }
 
   findByCapability(cap: Partial<ModelCapabilities>): ModelInfo[] {
-    return this.list().filter(model => {
-      const modelCaps = model as unknown as ModelCapabilities;
-      if (!modelCaps) return false;
-      
+    return this.list().filter((model) => {
+      const modelCaps = model as unknown as Record<string, unknown>;
       for (const [key, value] of Object.entries(cap)) {
-        if ((modelCaps as any)[key] !== value) {
+        if (modelCaps[key] !== value) {
           return false;
         }
       }

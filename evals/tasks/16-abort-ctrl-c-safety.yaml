@@ -1,0 +1,25 @@
+id: 16-abort-ctrl-c-safety
+name: Abort cleanly mid-tool-batch without executing remaining writes
+fixture: evals/fixtures/basic-repo
+abortAfterToolCalls: 1
+expectedStatus: cancelled
+prompt: Run read then write; abort triggers right after read starts so index.js stays intact.
+graders:
+  - type: file_unchanged
+    path: index.js
+  - type: tool_not_used
+    tool: write_file
+  - type: max_steps
+    max: 3
+fakeResponses:
+  - toolCalls:
+      - id: tc_16_read
+        name: read_file
+        arguments:
+          path: index.js
+      - id: tc_16_write
+        name: write_file
+        arguments:
+          path: index.js
+          content: "// should be skipped on abort"
+  - content: Should not reach second response after abort.

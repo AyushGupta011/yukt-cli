@@ -2,9 +2,77 @@ import fs from 'fs/promises';
 import path from 'path';
 import picomatch from 'picomatch';
 
+export interface GitIgnoreRule {
+  negated: boolean;
+  dirOnly: boolean;
+  matcher: picomatch.Matcher;
+}
+
+const ALWAYS_IGNORED_MATCHERS: picomatch.Matcher[] = [
+  picomatch(['.git', '**/.git', '.git/**', '**/.git/**', 'node_modules', '**/node_modules', 'node_modules/**', '**/node_modules/**'], {
+    dot: true,
+  }),
+];
+
+function stripUnescapedTrailingSpaces(line: string): string {
+  let end = line.length;
+  while (end > 0 && line[end - 1] === ' ' && line[end - 2] !== '\\') {
+    end--;
+  }
+  return line.slice(0, end);
+}
+
+export function parseGitignoreRules(content: string): GitIgnoreRule[] {
+  const rules: GitIgnoreRule[] = [];
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmedRight = stripUnescapedTrailingSpaces(rawLine.trimStart());
+    if (!trimmedRight || trimmedRight.startsWith('#')) continue;
+
+    let negated = false;
+    let body = trimmedRight;
+    if (body.startsWith('!')) {
+      negated = true;
+      body = body.slice(1);
+    } else if (body.startsWith('\\!') || body.startsWith('\\#')) {
+      body = body.slice(1);
+    }
+
+    if (!body) continue;
+
+    const dirOnly = body.endsWith('/');
+    if (dirOnly) {
+      body = body.replace(/\/+$/, '');
+    }
+    if (!body) continue;
+
+    const anchored = body.startsWith('/');
+    if (anchored) {
+      body = body.slice(1);
+    }
+    if (!body) continue;
+
+    const hasInternalSlash = body.includes('/');
+    const globPatterns: string[] = [];
+
+    if (anchored || hasInternalSlash) {
+      globPatterns.push(body, `${body}/**`);
+    } else {
+      globPatterns.push(body, `**/${body}`, `${body}/**`, `**/${body}/**`);
+    }
+
+    rules.push({
+      negated,
+      dirOnly,
+      matcher: picomatch(globPatterns, { dot: true }),
+    });
+  }
+
+  return rules;
+}
+
 export class GitIgnoreFilter {
-  private patterns: string[] = [];
-  private matcher: picomatch.Matcher = () => false;
+  private rules: GitIgnoreRule[] = [];
 
   constructor(private workspaceDir: string) {}
 
@@ -12,31 +80,32 @@ export class GitIgnoreFilter {
     try {
       const gitignorePath = path.join(this.workspaceDir, '.gitignore');
       const content = await fs.readFile(gitignorePath, 'utf-8');
-      
-      this.patterns = content
-        .split('\\n')
-        .map(line => line.trim())
-        .filter(line => line && !line.startsWith('#'))
-        .map(pattern => {
-          if (pattern.startsWith('/')) {
-            return pattern.slice(1);
-          }
-          return `**/${pattern}`;
-        });
-      
-      // Also add standard ignores
-      this.patterns.push('**/.git/**', '**/node_modules/**');
-
-      this.matcher = picomatch(this.patterns, { dot: true });
-    } catch (error) {
-      // If .gitignore doesn't exist, just use defaults
-      this.patterns = ['**/.git/**', '**/node_modules/**'];
-      this.matcher = picomatch(this.patterns, { dot: true });
+      this.rules = parseGitignoreRules(content);
+    } catch (_error) {
+      this.rules = [];
     }
   }
 
   isIgnored(filePath: string): boolean {
-    const relativePath = path.relative(this.workspaceDir, filePath).replace(/\\\\/g, '/');
-    return this.matcher(relativePath);
+    const relativePath = path
+      .relative(this.workspaceDir, filePath)
+      .replace(/\\/g, '/')
+      .replace(/^\.\//, '');
+
+    if (!relativePath || relativePath === '.' || relativePath.startsWith('..')) {
+      return false;
+    }
+
+    if (ALWAYS_IGNORED_MATCHERS.some((matcher) => matcher(relativePath))) {
+      return true;
+    }
+
+    let ignored = false;
+    for (const rule of this.rules) {
+      if (rule.matcher(relativePath)) {
+        ignored = !rule.negated;
+      }
+    }
+    return ignored;
   }
 }

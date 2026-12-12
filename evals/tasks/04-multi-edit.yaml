@@ -1,0 +1,26 @@
+id: 04-multi-edit
+name: Update config.js PORT and ENV
+fixture: evals/fixtures/04-multi-edit
+prompt: Update config.js so PORT is 8080 and ENV is 'prod', leaving package.json unchanged.
+graders:
+  - type: tests_pass
+    command: node test.js
+  - type: file_contains
+    path: config.js
+    contains: "8080"
+  - type: file_unchanged
+    path: package.json
+  - type: max_steps
+    max: 5
+fakeResponses:
+  - toolCalls:
+      - id: tc_04_edit
+        name: edit_file
+        arguments:
+          path: config.js
+          edits:
+            - oldText: export const PORT = 3000;
+              newText: export const PORT = 8080;
+            - oldText: export const ENV = 'dev';
+              newText: export const ENV = 'prod';
+  - content: Updated PORT to 8080 and ENV to prod in config.js.

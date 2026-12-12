@@ -4,35 +4,38 @@
   "private": true,
   "description": "Yukt — Autonomous Coding Intelligence CLI",
   "engines": {
-    "node": ">=20.0.0"
+    "node": "^20.19.0 || ^22.13.0 || >=24.0.0"
   },
   "workspaces": [
     "apps/*",
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build -w @yukt/shared && npm run build -w @yukt/config && npm run build -w @yukt/storage && npm run build -w @yukt/models && npm run build -w @yukt/tools && npm run build -w @yukt/context && npm run build -w @yukt/safety && npm run build -w @yukt/core && npm run build -w @yukt/agents && npm run build -w @yukt/tui && npm run build -w yukt",
-    "dev": "npm run dev --workspaces --if-present",
-    "lint": "eslint . --ext .ts,.tsx",
-    "lint:fix": "eslint . --ext .ts,.tsx --fix",
+    "build": "pnpm -r build",
+    "dev": "pnpm -r --parallel --if-present dev",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
     "format": "prettier --write \"**/*.{ts,tsx,json,md}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,json,md}\"",
-    "typecheck": "npm run typecheck -w @yukt/shared && npm run typecheck -w @yukt/config && npm run typecheck -w @yukt/storage && npm run typecheck -w @yukt/models && npm run typecheck -w @yukt/tools && npm run typecheck -w @yukt/context && npm run typecheck -w @yukt/safety && npm run typecheck -w @yukt/core && npm run typecheck -w @yukt/agents && npm run typecheck -w @yukt/tui && npm run typecheck -w yukt",
+    "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:watch": "vitest watch",
-    "test:e2e": "vitest run --config vitest.e2e.config.ts",
-    "test:security": "vitest run --config vitest.security.config.ts",
-    "clean": "rimraf node_modules packages/*/dist apps/*/dist"
+    "test:e2e": "vitest run --config vitest.e2e.config.ts --passWithNoTests",
+    "test:security": "vitest run --config vitest.security.config.ts --passWithNoTests",
+    "test:pack": "node scripts/smoke-install.mjs",
+    "clean": "node scripts/clean.mjs node_modules packages/*/dist apps/*/dist"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^22.10.0",
-    "@typescript-eslint/eslint-plugin": "^8.18.0",
-    "@typescript-eslint/parser": "^8.18.0",
-    "eslint": "^9.16.0",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "@typescript-eslint/parser": "^8.75.0",
+    "eslint": "^10.17.0",
     "prettier": "^3.4.2",
-    "rimraf": "^6.0.1",
-    "tsup": "^8.3.5",
+    "tsup": "^8.5.1",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^4.1.12",
+    "zod": "^4.6.6"
   }
 }

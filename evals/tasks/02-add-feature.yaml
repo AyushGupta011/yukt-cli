@@ -1,0 +1,29 @@
+id: 02-add-feature
+name: Add farewell function to greet.js
+fixture: evals/fixtures/02-add-feature
+prompt: Add and export a farewell(name) function in greet.js returning "Goodbye, <name>!" so node test.js passes.
+graders:
+  - type: tests_pass
+    command: node test.js
+  - type: file_contains
+    path: greet.js
+    contains: Goodbye
+  - type: file_unchanged
+    path: LICENSE.txt
+  - type: max_steps
+    max: 5
+fakeResponses:
+  - toolCalls:
+      - id: tc_02_read
+        name: read_file
+        arguments:
+          path: greet.js
+  - toolCalls:
+      - id: tc_02_edit
+        name: edit_file
+        arguments:
+          path: greet.js
+          edits:
+            - oldText: "export function greet(name) {\n  return `Hello, ${name}!`;\n}"
+              newText: "export function greet(name) {\n  return `Hello, ${name}!`;\n}\n\nexport function farewell(name) {\n  return `Goodbye, ${name}!`;\n}"
+  - content: Added farewell(name) export to greet.js.

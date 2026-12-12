@@ -1,8 +1,15 @@
 import { z } from 'zod';
+import * as pathMod from 'path';
 import { glob } from 'glob';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
-import { resolveSafePath } from './path-security.js';
+import { assertSafeGlobPattern } from './glob-safety.js';
+import {
+  isPathWithinWorkspace,
+  isSensitiveFile,
+  resolveSafePath,
+  SENSITIVE_GLOB_IGNORES,
+} from './path-security.js';
 
 export const SearchFilesInput = z.object({
   pattern: z.string(),
@@ -27,18 +34,26 @@ export const searchFilesTool: Tool = {
     const startTime = Date.now();
     const { pattern, path, maxResults } = SearchFilesInput.parse(input);
     try {
+      assertSafeGlobPattern(pattern);
       const safePath = resolveSafePath(path, context.workspaceDir);
       
       const files = await glob(pattern, {
         cwd: safePath,
-        ignore: ['node_modules/**', '.git/**'],
+        ignore: [...SENSITIVE_GLOB_IGNORES],
         nodir: true,
+        dot: true,
       });
-      
-      const results = files.slice(0, maxResults);
+
+      const safeFiles = files.filter((rel) => {
+        const full = pathMod.join(safePath, rel);
+        return isPathWithinWorkspace(full, context.workspaceDir) && !isSensitiveFile(full);
+      });
+
+      const results = safeFiles.slice(0, maxResults);
       return { success: true, output: JSON.stringify(results), durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: `Failed to search files: ${err.message}`, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, output: '', error: `Failed to search files: ${msg}`, durationMs: Date.now() - startTime };
     }
   }
 };

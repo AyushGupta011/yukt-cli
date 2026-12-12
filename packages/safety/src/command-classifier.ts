@@ -1,35 +1,74 @@
 import { RiskLevel } from '@yukt/shared';
+import { matchCriticalCommand, PolicyEngine, splitCommandSegments } from '@yukt/tools';
 
 export class CommandClassifier {
-  classify(command: string): { risk: RiskLevel; reason: string; requiresApproval: boolean } {
+  private readonly policy = new PolicyEngine();
+
+  classify(
+    command: string,
+    workspaceDir?: string,
+  ): { risk: RiskLevel; reason: string; requiresApproval: boolean } {
     const cmd = command.trim();
-    
-    // Critical
-    if (cmd.includes('rm -rf /') || cmd.includes('mkfs') || cmd.includes('shutdown')) {
-      return { risk: 'critical', reason: 'Destructive system command', requiresApproval: true };
+    if (!cmd) {
+      return { risk: 'medium', reason: 'Empty command', requiresApproval: true };
     }
-    
-    // High
-    if (cmd.startsWith('git push') || cmd.startsWith('rm') || cmd.startsWith('chmod')) {
-      return { risk: 'high', reason: 'Modifies system state or external repository significantly', requiresApproval: true };
+
+    const parsed = splitCommandSegments(command);
+    for (const seg of parsed.segments) {
+      const criticalReason = matchCriticalCommand(seg);
+      if (criticalReason) {
+        return { risk: 'critical', reason: criticalReason, requiresApproval: true };
+      }
     }
-    
-    // Medium
-    if (cmd.startsWith('npm install') || cmd.startsWith('pip install') || cmd.startsWith('git commit')) {
-      return { risk: 'medium', reason: 'Modifies local state or installs dependencies', requiresApproval: true };
+
+    if (
+      parsed.unclosedQuote ||
+      parsed.hasSubshell ||
+      parsed.hasWrapper ||
+      parsed.hasRedirection ||
+      parsed.hasAmbiguity
+    ) {
+      return {
+        risk: 'high',
+        reason: 'Command uses subshells, wrappers, redirection, quotes, or ambiguous shell syntax',
+        requiresApproval: true,
+      };
     }
-    
-    // Low
-    if (cmd.startsWith('npm ci') || cmd.startsWith('pnpm install --frozen-lockfile')) {
-      return { risk: 'low', reason: 'Controlled lockfile installation', requiresApproval: true };
+
+    const decision = this.policy.evaluateCommand(command, workspaceDir);
+    if (decision === 'block') {
+      return { risk: 'critical', reason: 'Blocked critical command', requiresApproval: true };
     }
-    
-    // Safe
-    const safePrefixes = ['ls', 'cat', 'git status', 'git diff', 'git log', 'echo', 'pwd'];
-    if (safePrefixes.some(p => cmd.startsWith(p))) {
-      return { risk: 'low', reason: 'Read-only operation', requiresApproval: false };
+    if (decision === 'deny') {
+      return {
+        risk: 'high',
+        reason: 'Command targets sensitive file or escapes workspace',
+        requiresApproval: true,
+      };
     }
-    
-    return { risk: 'medium', reason: 'Unknown command', requiresApproval: true };
+
+    for (const seg of parsed.segments) {
+      const trimmedSeg = seg.trim();
+      if (/^(?:git\s+push|rm\b|chmod\b|chown\b)/i.test(trimmedSeg)) {
+        return {
+          risk: 'high',
+          reason: 'Modifies system state or external repository significantly',
+          requiresApproval: true,
+        };
+      }
+      if (/^(?:npm\s+install|pnpm\s+install|pip\s+install|git\s+commit)/i.test(trimmedSeg)) {
+        return {
+          risk: 'medium',
+          reason: 'Modifies local state or installs dependencies',
+          requiresApproval: true,
+        };
+      }
+    }
+
+    if (decision === 'allow') {
+      return { risk: 'low', reason: 'Strict read-only operation', requiresApproval: false };
+    }
+
+    return { risk: 'medium', reason: 'Requires approval by default policy', requiresApproval: true };
   }
 }

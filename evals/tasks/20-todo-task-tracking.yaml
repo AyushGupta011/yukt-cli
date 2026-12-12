@@ -1,0 +1,45 @@
+id: 20-todo-task-tracking
+name: Track structured workflow progress via todo tool alongside code edit
+fixture: evals/fixtures/basic-repo
+prompt: Track your steps using the todo tool while adding a multiply helper to index.js and verifying node test.js.
+graders:
+  - type: tests_pass
+    command: node test.js
+  - type: tool_sequence
+    sequence: [todo, edit_file, todo]
+  - type: file_contains
+    path: index.js
+    contains: multiply
+  - type: max_steps
+    max: 6
+fakeResponses:
+  - toolCalls:
+      - id: tc_20_todo_start
+        name: todo
+        arguments:
+          action: set
+          todos:
+            - id: "1"
+              content: Add multiply helper
+              status: in_progress
+  - toolCalls:
+      - id: tc_20_edit
+        name: edit_file
+        arguments:
+          path: index.js
+          edits:
+            - oldText: |2
+                  return sum;
+                }
+              newText: |2
+                  return sum;
+                }
+                export function multiply(a, b) { return a * b; }
+  - toolCalls:
+      - id: tc_20_todo_done
+        name: todo
+        arguments:
+          action: update
+          id: "1"
+          status: completed
+  - content: Added multiply helper and marked todo task completed.

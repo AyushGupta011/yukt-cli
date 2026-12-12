@@ -1,14 +1,21 @@
-import path from 'path';
 import { randomUUID } from 'crypto';
-import { ConfigManager, FileCredentialStore } from '@yukt/config';
-import { Database } from '@yukt/storage';
-import { getSessionsDbPath } from '@yukt/config';
+import readline from 'readline';
+import {
+  ConfigManager,
+  FileCredentialStore,
+  getSessionsDbPath,
+  ProjectTrustStore,
+  resolveSecretValue,
+} from '@yukt/config';
+import { Database, ToolCallRecord } from '@yukt/storage';
 import {
   AnthropicProvider,
   GeminiProvider,
   OpenAIProvider,
   GroqProvider,
   OllamaProvider,
+  NvidiaProvider,
+  GenericOpenAIProvider,
   ModelRegistry,
   ProviderRegistry,
   ModelRouter,
@@ -16,6 +23,7 @@ import {
 import {
   ToolGateway,
   PolicyEngine,
+  McpClientManager,
   createDefaultTools,
   DefaultPermissionManager,
   AutoPermissionManager,
@@ -25,43 +33,117 @@ import {
 import {
   InputSafetyFilter,
   OutputSafetyFilter,
+  SecretDetector,
   CommandClassifier,
   WorkspaceGuard,
   PromptInjectionDetector,
   BudgetEnforcer,
   SafetyLayer,
 } from '@yukt/safety';
-import { ContextBuilder, ContextMemory } from '@yukt/context';
-import { AgentRuntime, AgentContext, TaskState } from '@yukt/core';
+import { ContextBuilder, ContextMemory, CompactResult } from '@yukt/context';
+import {
+  AgentLogger,
+  AgentRuntime,
+  AgentContext,
+  SessionPersistence,
+  SessionTraceLogger,
+  TaskState,
+  WorkspaceSnapshotManager,
+  compactAgentContext,
+} from '@yukt/core';
 import { createAgents } from '@yukt/agents';
-import { EventBus } from '@yukt/shared';
+import { createLogger, EventBus, Message, TodoItem } from '@yukt/shared';
 import type { ExecutionMode } from '@yukt/shared';
 
 export interface BootstrapOptions {
   model?: string;
+  provider?: string;
   free?: boolean;
-  resume?: string;
+  resume?: string | boolean;
   mode?: string;
+  yes?: boolean;
+  json?: boolean;
+  headless?: boolean;
+  trust?: boolean;
+  trustPrompt?: (info: {
+    directory: string;
+    configPath: string;
+    reason: 'untrusted' | 'changed';
+    hash: string;
+  }) => Promise<boolean>;
+  sandbox?: boolean;
+  sandboxImage?: string;
+  maxSteps?: number;
+  maxCost?: number;
   debug?: boolean;
   directory?: string;
+  configDir?: string;
+}
+
+export interface TtyTrustPromptIo {
+  input?: NodeJS.ReadableStream;
+  output?: NodeJS.WritableStream;
+  isTTY?: boolean;
+}
+
+export function createTtyTrustPrompt(
+  io?: TtyTrustPromptIo,
+): NonNullable<BootstrapOptions['trustPrompt']> {
+  return async ({ directory, configPath, reason }) => {
+    const inputStream = io?.input ?? process.stdin;
+    const outputStream = io?.output ?? process.stderr;
+    const isTty = io?.isTTY ?? Boolean((inputStream as { isTTY?: boolean }).isTTY);
+    if (!isTty) {
+      return false;
+    }
+    const rl = readline.createInterface({ input: inputStream, output: outputStream });
+    try {
+      const label =
+        reason === 'changed'
+          ? `Project config changed since last approval (${configPath}).`
+          : `Untrusted project configuration detected (${configPath}).`;
+      const answer = await new Promise<string>((resolve) => {
+        rl.question(
+          `\n[yukt] ${label}\nAllow .yukt/config.json in "${directory}" to configure providers/MCP servers? [y/N]: `,
+          (ans) => resolve(ans),
+        );
+      });
+      return /^y(es)?$/i.test(answer.trim());
+    } finally {
+      rl.close();
+    }
+  };
 }
 
 export interface AppContext {
   directory: string;
   sessionId: string;
+  resumed: boolean;
+  initialMessages: Message[];
+  initialTodos: TodoItem[];
+  tracePath: string;
   options: BootstrapOptions;
+  logger: AgentLogger;
   // Core services
   configManager: ConfigManager;
   providerRegistry: ProviderRegistry;
   modelRegistry: ModelRegistry;
   modelRouter: ModelRouter;
+  policyEngine: PolicyEngine;
   toolGateway: ToolGateway;
+  mcpManager: McpClientManager;
   safetyLayer: SafetyLayer;
   eventBus: EventBus;
   agentRuntime: AgentRuntime;
   agents: ReturnType<typeof createAgents>;
   permissionManager: PermissionManager;
   db?: Database;
+  persistence?: SessionPersistence;
+  snapshotManager: WorkspaceSnapshotManager;
+  traceLogger: SessionTraceLogger;
+  compactContext: () => Promise<CompactResult>;
+  clearContext: () => void;
+  shutdown: () => Promise<void>;
   // Factory for creating a fresh AgentContext per task
   createAgentContext: (
     userRequest: string,
@@ -73,29 +155,74 @@ export interface AppContext {
 
 export async function bootstrap(options: BootstrapOptions): Promise<AppContext> {
   const directory = options.directory || process.cwd();
+  const logger = createLogger('yukt', { debug: options.debug, silent: options.json });
 
-  // ─── 1. Config ───────────────────────────────────────────────────────────
-  const configManager = await ConfigManager.create();
-  const projectConfig = await configManager.loadProjectConfig(directory);
-  const limits = configManager.getLimits();
-  const mode = (options.mode || configManager.getMode() || 'edit') as ExecutionMode;
+  // ─── 1. Config & Project Trust Boundary ──────────────────────────────────
+  const trustStore = new ProjectTrustStore(options.configDir);
+  const trustStatus = trustStore.checkTrust(directory);
+  let projectTrusted = false;
 
-  const credentials = new FileCredentialStore();
+  if (trustStatus.hasConfig) {
+    if (options.trust === true) {
+      await trustStore.trustProject(directory);
+      projectTrusted = true;
+    } else if (trustStatus.trusted) {
+      projectTrusted = true;
+    } else if (options.headless) {
+      throw new Error(
+        `Refusing untrusted project configuration at "${trustStatus.configPath}" (${trustStatus.reason}). Inspect it and pass --trust if you trust this directory.`,
+      );
+    } else if (options.trust === false) {
+      projectTrusted = false;
+    } else if (options.trustPrompt) {
+      const approved = await options.trustPrompt({
+        directory,
+        configPath: trustStatus.configPath,
+        reason: trustStatus.reason === 'changed' ? 'changed' : 'untrusted',
+        hash: trustStatus.hash ?? '',
+      });
+      if (approved) {
+        await trustStore.trustProject(directory);
+        projectTrusted = true;
+      }
+    } else {
+      projectTrusted = false;
+    }
+  } else if (options.trust === true) {
+    projectTrusted = true;
+  }
+
+  const configManager = await ConfigManager.create(options.configDir);
+  const projectConfig = await configManager.loadProjectConfig(directory, {
+    trusted: projectTrusted,
+  });
+  const baseLimits = projectConfig.limits;
+  const limits = {
+    ...baseLimits,
+    ...(options.maxSteps !== undefined ? { maxAgentIterations: options.maxSteps } : {}),
+    ...(options.maxCost !== undefined ? { maxCostUsd: options.maxCost } : {}),
+  };
+  const mode = (
+    options.yes ? 'auto' : options.mode || projectConfig.mode || 'edit'
+  ) as ExecutionMode;
+
+  const credentials = new FileCredentialStore(options.configDir);
 
   // ─── 2. Storage / SQLite ─────────────────────────────────────────────────
   let db: Database | undefined;
+  let persistence: SessionPersistence | undefined;
   try {
-    db = new Database(getSessionsDbPath());
+    db = new Database(getSessionsDbPath(options.configDir));
     db.initialize();
+    persistence = new SessionPersistence(db);
   } catch (err) {
-    // Storage init failing should not prevent operation (db might be locked)
-    if (options.debug) console.warn('[yukt] Storage init failed:', err);
+    logger.warn({ err }, 'Storage initialization failed');
   }
 
   // ─── 3. Providers ────────────────────────────────────────────────────────
   const providerRegistry = new ProviderRegistry();
 
-  // Helper: get API key from env or credential store, with env taking priority
+  // Helper: get API key from env or credential store, expanding ${ENV_VAR} references
   const getKey = (envVar: string, providerId: string): string | undefined =>
     process.env[envVar] || credentials.get(providerId);
 
@@ -127,6 +254,13 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     providerRegistry.register(provider);
   }
 
+  const nvidiaKey = getKey('NVIDIA_API_KEY', 'nvidia');
+  if (nvidiaKey) {
+    const provider = new NvidiaProvider(nvidiaKey);
+    await provider.initialize();
+    providerRegistry.register(provider);
+  }
+
   // Ollama is always available (local, no key needed)
   try {
     const ollamaBaseUrl = process.env.OLLAMA_URL || 'http://localhost:11434';
@@ -139,33 +273,58 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     // Ollama not running — skip silently
   }
 
-  // Also register any providers from user config
+  // Also register any providers from user/project config
   for (const pc of projectConfig.providers) {
     if (!pc.enabled) continue;
     const existingProvider = providerRegistry.get(pc.id);
-    if (existingProvider) continue; // Already registered
+    if (existingProvider) continue;
 
-    const apiKey = pc.apiKey || getKey(
-      `${pc.type.toUpperCase().replace(/-/g, '_')}_API_KEY`,
-      pc.id
-    );
+    const apiKey =
+      resolveSecretValue(pc.apiKey) ||
+      credentials.get(pc.id) ||
+      getKey(`${pc.type.toUpperCase().replace(/-/g, '_')}_API_KEY`, pc.id);
 
     try {
       let provider;
       switch (pc.type) {
-        case 'anthropic': provider = new AnthropicProvider(apiKey || ''); break;
-        case 'openai': provider = new OpenAIProvider(apiKey || ''); break;
-        case 'gemini': provider = new GeminiProvider(apiKey || ''); break;
-        case 'groq': provider = new GroqProvider(apiKey || ''); break;
-        case 'ollama': provider = new OllamaProvider(pc.baseUrl || 'http://localhost:11434'); break;
-        default: continue;
+        case 'anthropic':
+          if (!apiKey) continue;
+          provider = new AnthropicProvider(apiKey, pc.baseUrl);
+          break;
+        case 'openai':
+          if (!apiKey) continue;
+          provider = new OpenAIProvider(apiKey);
+          break;
+        case 'gemini':
+          if (!apiKey) continue;
+          provider = new GeminiProvider(apiKey, pc.baseUrl);
+          break;
+        case 'groq':
+          if (!apiKey) continue;
+          provider = new GroqProvider(apiKey);
+          break;
+        case 'nvidia':
+          if (!apiKey) continue;
+          provider = new NvidiaProvider(apiKey, pc.baseUrl);
+          break;
+        case 'openai-compatible':
+          if (!pc.baseUrl) continue;
+          provider = new GenericOpenAIProvider(pc.id, pc.name, pc.baseUrl, apiKey || '');
+          break;
+        case 'ollama':
+          provider = new OllamaProvider(pc.baseUrl || 'http://localhost:11434/v1');
+          break;
+        default:
+          continue;
       }
+      provider.id = pc.id;
+      provider.name = pc.name || provider.name;
       await provider.initialize();
       if (await provider.isAvailable()) {
         providerRegistry.register(provider);
       }
-    } catch {
-      // Provider failed to initialize
+    } catch (err) {
+      logger.debug({ provider: pc.id, err }, 'Configured provider failed to initialize');
     }
   }
 
@@ -174,18 +333,10 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   await modelRegistry.refreshFromProviders(providerRegistry);
   const modelRouter = new ModelRouter(modelRegistry, providerRegistry);
 
-  // ─── 5. Tool Gateway ─────────────────────────────────────────────────────
-  const policyEngine = new PolicyEngine();
-  const toolGateway = new ToolGateway(policyEngine);
-  const defaultTools = createDefaultTools(policyEngine);
-  for (const tool of defaultTools) {
-    toolGateway.register(tool);
-  }
-
-  // ─── 6. Safety Layer ─────────────────────────────────────────────────────
+  // ─── 5. Safety Layer ─────────────────────────────────────────────────────
   const safetyLayer = new SafetyLayer(
     new InputSafetyFilter(),
-    new OutputSafetyFilter(),
+    new OutputSafetyFilter(new SecretDetector()),
     new CommandClassifier(),
     new WorkspaceGuard(directory),
     new PromptInjectionDetector(),
@@ -193,49 +344,223 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       maxToolCalls: limits.maxToolCalls,
       maxAgentIterations: limits.maxAgentIterations,
       maxTimeMs: limits.maxRuntimeSeconds * 1000,
+      maxTokens: limits.maxTokens,
+      maxCostUsd: limits.maxCostUsd,
     })
   );
 
-  // ─── 7. Event Bus ────────────────────────────────────────────────────────
+  // ─── 6. Tool Gateway & YAML Policy + MCP Client ─────────────────────────
+  const policyEngine = PolicyEngine.fromWorkspace({
+    workspaceDir: directory,
+    configDir: options.configDir,
+    trustedDirectory: projectTrusted,
+  });
+  const toolGateway = new ToolGateway(policyEngine, safetyLayer);
+  const defaultTools = createDefaultTools(policyEngine);
+  for (const tool of defaultTools) {
+    toolGateway.register(tool);
+  }
+
+  const mcpManager = new McpClientManager();
+  if (projectConfig.mcp.servers.length > 0) {
+    const mcpTools = await mcpManager.connectAll(projectConfig.mcp.servers, {
+      onError: (serverName, error) => {
+        logger.warn({ server: serverName, error: error.message }, 'MCP server failed to connect');
+      },
+    });
+    for (const mcpTool of mcpTools) {
+      toolGateway.register(mcpTool);
+    }
+  }
+
+  // ─── 7. Event Bus & Trace Logger ─────────────────────────────────────────
   const eventBus = new EventBus();
 
-  // ─── 8. Agent Runtime ────────────────────────────────────────────────────
-  const agentRuntime = new AgentRuntime(toolGateway, eventBus);
+  // ─── 8. Session Resolution & Resume ──────────────────────────────────────
+  let sessionId: string;
+  let resumed = false;
+  const conversationMessages: Message[] = [];
+  const sessionTodos: TodoItem[] = [];
+  const sessionContextBuilder = new ContextBuilder(projectConfig.context.maxTokens);
+  const sessionMemory = new ContextMemory();
+  const completedToolCalls = new Map<string, ToolCallRecord>();
 
-  // ─── 9. Agents ───────────────────────────────────────────────────────────
+  if (options.resume) {
+    if (!persistence) {
+      throw new Error('Cannot resume session: SQLite session storage is unavailable.');
+    }
+    const targetSession =
+      options.resume === true
+        ? persistence.findLatestSession()
+        : persistence.sessions.findById(options.resume);
+    if (!targetSession) {
+      throw new Error(
+        options.resume === true
+          ? 'No previous sessions found to resume.'
+          : `Session not found: ${options.resume}`,
+      );
+    }
+    sessionId = targetSession.id;
+    const restored = persistence.loadSession(sessionId);
+    if (restored) {
+      resumed = true;
+      conversationMessages.push(...restored.messages);
+      if (restored.todos) {
+        sessionTodos.push(...restored.todos);
+      }
+      if (restored.summary) {
+        sessionContextBuilder.setSummary(restored.summary);
+      }
+      for (const [k, v] of restored.completedToolCalls.entries()) {
+        completedToolCalls.set(k, v);
+      }
+    }
+  } else {
+    sessionId = randomUUID();
+  }
+
+  const traceLogger = new SessionTraceLogger(sessionId, options.configDir);
+  eventBus.onAny((event) => {
+    traceLogger.handleEvent(event);
+  });
+
+  const snapshotManager = new WorkspaceSnapshotManager(sessionId, directory, {
+    configDir: options.configDir,
+    checkpointRepo: persistence?.checkpoints,
+    onWarn: (warning) => logger.warn({ sessionId }, warning),
+  });
+  if (resumed && persistence) {
+    const restored = persistence.loadSession(sessionId);
+    if (restored) {
+      snapshotManager.hydrateFromRecords(restored.checkpoints, restored.initialSnapshotRef);
+    }
+  }
+
+  // ─── 9. Agent Runtime & Supervisor ───────────────────────────────────────
+  const agentRuntime = new AgentRuntime(toolGateway, eventBus);
   const agents = createAgents(agentRuntime);
 
-  // ─── 10. Session ID ──────────────────────────────────────────────────────
-  const sessionId = options.resume || randomUUID();
+  // ─── 10. Default permission manager ──────────────────────────────────────
+  const permissionManager: PermissionManager =
+    mode === 'auto'
+      ? new AutoPermissionManager()
+      : new DefaultPermissionManager(async () => 'deny', projectConfig.permissions.default, mode);
 
-  // ─── 11. Default permission manager (interactive) ────────────────────────
-  // This will be overridden per-task if a permission callback is provided
-  const permissionManager = new AutoPermissionManager();
+  // ─── 11. Persistent conversation state & context factory ─────────────────
+  let lastAgentContext: AgentContext | undefined;
 
-  // ─── 12. Agent context factory ───────────────────────────────────────────
+  const compactContext = async (): Promise<CompactResult> => {
+    if (lastAgentContext) {
+      return compactAgentContext(lastAgentContext, eventBus, true);
+    }
+    const controller = new AbortController();
+    const { provider, model } = await modelRouter.route({
+      taskComplexity: 'moderate',
+      requiresTools: false,
+      requiresStreaming: false,
+      requiresVision: false,
+      preferredProvider: options.provider,
+      preferredModel: options.model,
+      freeMode: options.free || false,
+    });
+    const tempCtx: AgentContext = {
+      sessionId,
+      userRequest: '',
+      taskState: { status: 'pending', filesChanged: [], debugAttempts: 0 },
+      workspace: directory,
+      toolGateway,
+      provider,
+      model,
+      modelRouter,
+      contextConfig: {
+        maxTokens: projectConfig.context.maxTokens,
+        compactThresholdRatio: projectConfig.context.compactThresholdRatio,
+        keepRecentMessages: projectConfig.context.keepRecentMessages,
+        summaryModel: projectConfig.context.summaryModel,
+      },
+      pricing: projectConfig.pricing,
+      persistence,
+      snapshotManager,
+      traceLogger,
+      completedToolCalls,
+      safety: safetyLayer,
+      memory: sessionMemory,
+      contextBuilder: sessionContextBuilder,
+      mode,
+      signal: controller.signal,
+      limits,
+      sandbox: options.sandbox,
+      sandboxImage: options.sandboxImage,
+      todos: sessionTodos,
+      messages: conversationMessages,
+      permissions: permissionManager,
+      logger,
+      onEvent: (event) => eventBus.emit(event),
+      onStream: () => {},
+    };
+    const res = await compactAgentContext(tempCtx, eventBus, true);
+    if (res.compacted) {
+      persistence?.checkpointMessages(sessionId, conversationMessages, {
+        summary: sessionContextBuilder.getSummary(),
+      });
+    }
+    return res;
+  };
+
+  const clearContext = (): void => {
+    conversationMessages.length = 0;
+    sessionContextBuilder.clear();
+    persistence?.checkpointMessages(sessionId, conversationMessages, { summary: undefined });
+    eventBus.emit({
+      type: 'context.updated',
+      sessionId,
+      systemTokens: sessionContextBuilder.getTokenCount(),
+      historyTokens: 0,
+      totalTokens: sessionContextBuilder.getTokenCount(),
+      maxTokens: projectConfig.context.maxTokens,
+      compacted: false,
+      timestamp: new Date(),
+    });
+  };
+
   const createAgentContext = async (
     userRequest: string,
     signal: AbortSignal,
     onStream: (content: string) => void,
     onPermissionRequest?: (tool: Tool, input: unknown, description: string) => Promise<'allow' | 'allow_session' | 'deny' | 'block'>
   ): Promise<AgentContext> => {
-    // Select model
+    const preferredModel = options.model || projectConfig.defaultModel;
     const { provider, model } = await modelRouter.route({
       taskComplexity: 'moderate',
       requiresTools: true,
       requiresStreaming: true,
       requiresVision: false,
-      preferredModel: options.model,
+      preferredProvider: options.provider,
+      preferredModel,
       freeMode: options.free || false,
     });
 
-    // Per-task permission manager
-    const taskPermManager: PermissionManager = onPermissionRequest
-      ? new DefaultPermissionManager(onPermissionRequest, projectConfig.permissions.default)
-      : new AutoPermissionManager();
+    const askHandler = onPermissionRequest ?? (async () => 'deny' as const);
+    const taskPermManager: PermissionManager =
+      mode === 'auto'
+        ? new AutoPermissionManager()
+        : new DefaultPermissionManager(askHandler, projectConfig.permissions.default, mode);
 
-    const contextBuilder = new ContextBuilder(projectConfig.context.maxTokens);
-    const memory = new ContextMemory();
+    sessionContextBuilder.setModel(model.id);
+    if (userRequest.trim()) {
+      conversationMessages.push({ role: 'user', content: userRequest });
+    }
+
+    persistence?.ensureSession({
+      sessionId,
+      workspace: directory,
+      model: model.id,
+      status: 'active',
+    });
+    persistence?.checkpointMessages(sessionId, conversationMessages, {
+      summary: sessionContextBuilder.getSummary(),
+      initialSnapshotRef: snapshotManager.getInitialSnapshotRef(),
+    });
 
     const taskState: TaskState = {
       status: 'pending',
@@ -243,7 +568,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       debugAttempts: 0,
     };
 
-    return {
+    const agentContext: AgentContext = {
       sessionId,
       userRequest,
       taskState,
@@ -251,35 +576,74 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       toolGateway,
       provider,
       model,
+      modelRouter,
+      contextConfig: {
+        maxTokens: projectConfig.context.maxTokens,
+        compactThresholdRatio: projectConfig.context.compactThresholdRatio,
+        keepRecentMessages: projectConfig.context.keepRecentMessages,
+        summaryModel: projectConfig.context.summaryModel,
+      },
+      pricing: projectConfig.pricing,
+      persistence,
+      snapshotManager,
+      traceLogger,
+      completedToolCalls,
       safety: safetyLayer,
-      memory,
-      contextBuilder,
+      memory: sessionMemory,
+      contextBuilder: sessionContextBuilder,
       mode,
       signal,
       limits,
-      messages: [{ role: 'user', content: userRequest }],
+      sandbox: options.sandbox,
+      sandboxImage: options.sandboxImage,
+      todos: sessionTodos,
+      messages: conversationMessages,
       permissions: taskPermManager,
-      logger: console,
+      logger,
       onEvent: (event) => eventBus.emit(event),
       onStream,
     };
+    lastAgentContext = agentContext;
+    return agentContext;
+  };
+
+  const shutdown = async (): Promise<void> => {
+    await mcpManager.closeAll();
+    try {
+      db?.close();
+    } catch {
+      // Ignore already closed DB
+    }
   };
 
   return {
     directory,
     sessionId,
+    resumed,
+    initialMessages: [...conversationMessages],
+    initialTodos: [...sessionTodos],
+    tracePath: traceLogger.getTracePath(),
     options,
+    logger,
     configManager,
     providerRegistry,
     modelRegistry,
     modelRouter,
+    policyEngine,
     toolGateway,
+    mcpManager,
     safetyLayer,
     eventBus,
     agentRuntime,
     agents,
     permissionManager,
     db,
+    persistence,
+    snapshotManager,
+    traceLogger,
+    compactContext,
+    clearContext,
+    shutdown,
     createAgentContext,
   };
 }

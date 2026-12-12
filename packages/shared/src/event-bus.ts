@@ -1,16 +1,30 @@
 import { YuktEvent } from './types.js';
 
-export class EventBus {
-  private listeners: Map<string, Set<Function>> = new Map();
+type AnyEventListener = (event: never) => void;
 
-  on<T extends YuktEvent['type']>(type: T, listener: (event: Extract<YuktEvent, { type: T }>) => void): () => void {
+export class EventBus {
+  private listeners: Map<string, Set<AnyEventListener>> = new Map();
+  private anyListeners: Set<(event: YuktEvent) => void> = new Set();
+
+  on<T extends YuktEvent['type']>(
+    type: T,
+    listener: (event: Extract<YuktEvent, { type: T }>) => void,
+  ): () => void {
     if (!this.listeners.has(type)) {
       this.listeners.set(type, new Set());
     }
     const typeListeners = this.listeners.get(type)!;
-    typeListeners.add(listener);
+    const wrapped = listener as AnyEventListener;
+    typeListeners.add(wrapped);
     return () => {
-      typeListeners.delete(listener);
+      typeListeners.delete(wrapped);
+    };
+  }
+
+  onAny(listener: (event: YuktEvent) => void): () => void {
+    this.anyListeners.add(listener);
+    return () => {
+      this.anyListeners.delete(listener);
     };
   }
 
@@ -19,15 +33,23 @@ export class EventBus {
     if (typeListeners) {
       for (const listener of typeListeners) {
         try {
-          listener(event);
+          (listener as (e: YuktEvent) => void)(event);
         } catch (err) {
           console.error(`Error in event listener for ${event.type}:`, err);
         }
+      }
+    }
+    for (const listener of this.anyListeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.error(`Error in wildcard event listener for ${event.type}:`, err);
       }
     }
   }
 
   removeAllListeners(): void {
     this.listeners.clear();
+    this.anyListeners.clear();
   }
 }

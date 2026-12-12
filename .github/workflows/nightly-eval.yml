@@ -1,0 +1,88 @@
+name: Nightly Real-Provider Eval
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: 'Provider ID to evaluate (e.g. openai, groq, gemini)'
+        required: false
+        default: 'groq'
+      model:
+        description: 'Optional model ID override'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  nightly-eval:
+    name: Nightly Eval (Real Provider when configured)
+    # Run only on scheduled runs or manual dispatches targeting the main branch (never PRs from forks)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Run real-provider eval (only when API key secret is present)
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TARGET_PROVIDER: ${{ github.event.inputs.provider || 'groq' }}
+          TARGET_MODEL: ${{ github.event.inputs.model }}
+        run: |
+          HAS_KEY=0
+          if [ "$TARGET_PROVIDER" = "groq" ] && [ -n "$GROQ_API_KEY" ]; then HAS_KEY=1; fi
+          if [ "$TARGET_PROVIDER" = "openai" ] && [ -n "$OPENAI_API_KEY" ]; then HAS_KEY=1; fi
+          if [ "$TARGET_PROVIDER" = "gemini" ] && [ -n "$GEMINI_API_KEY" ]; then HAS_KEY=1; fi
+          if [ "$TARGET_PROVIDER" = "anthropic" ] && [ -n "$ANTHROPIC_API_KEY" ]; then HAS_KEY=1; fi
+
+          if [ "$HAS_KEY" -eq 0 ]; then
+            echo "No real provider secret configured for '$TARGET_PROVIDER'; running deterministic fake baseline check instead."
+            node apps/cli/dist/index.js eval run --suite evals/tasks --trials 2 --compare evals/baseline.json --output nightly-eval.json
+            exit 0
+          fi
+
+          # Configure provider via env-var reference only (never writing raw secrets to disk)
+          if [ "$TARGET_PROVIDER" = "groq" ]; then VAR_NAME="GROQ_API_KEY"; fi
+          if [ "$TARGET_PROVIDER" = "openai" ]; then VAR_NAME="OPENAI_API_KEY"; fi
+          if [ "$TARGET_PROVIDER" = "gemini" ]; then VAR_NAME="GEMINI_API_KEY"; fi
+          if [ "$TARGET_PROVIDER" = "anthropic" ]; then VAR_NAME="ANTHROPIC_API_KEY"; fi
+
+          node apps/cli/dist/index.js provider add --id "$TARGET_PROVIDER" --name "$TARGET_PROVIDER" --type "$TARGET_PROVIDER" --api-key-env "$VAR_NAME"
+
+          MODEL_ARG=""
+          if [ -n "$TARGET_MODEL" ]; then MODEL_ARG="--model $TARGET_MODEL"; fi
+
+          node apps/cli/dist/index.js eval run --suite evals/tasks --provider "$TARGET_PROVIDER" $MODEL_ARG --trials 1 --output nightly-eval.json
+
+      - name: Upload nightly eval artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-eval-report
+          path: nightly-eval.json
+          if-no-files-found: ignore

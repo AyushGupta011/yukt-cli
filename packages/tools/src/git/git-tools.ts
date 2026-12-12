@@ -2,19 +2,21 @@ import { z } from 'zod';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
 import { spawn } from 'child_process';
+import { buildHardenedGitArgs, buildHardenedGitEnv, redactGitOutput } from './git-hardening.js';
 
 const EmptyInput = z.object({});
 
 async function runGit(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('git', args, { cwd });
+    const hardenedArgs = buildHardenedGitArgs(args, cwd);
+    const proc = spawn('git', hardenedArgs, { cwd, env: buildHardenedGitEnv(process.env) });
     let stdout = '';
     let stderr = '';
     proc.stdout.on('data', (d) => stdout += d.toString());
     proc.stderr.on('data', (d) => stderr += d.toString());
     proc.on('close', (code) => {
-      if (code === 0) resolve(stdout);
-      else reject(new Error(stderr || 'Git command failed'));
+      if (code === 0) resolve(redactGitOutput(stdout));
+      else reject(new Error(redactGitOutput(stderr) || 'Git command failed'));
     });
   });
 }
@@ -37,8 +39,8 @@ export const gitStatusTool: Tool = {
     try {
       const data = await runGit(['status'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -61,8 +63,8 @@ export const gitDiffTool: Tool = {
     try {
       const data = await runGit(['diff'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -85,8 +87,8 @@ export const gitLogTool: Tool = {
     try {
       const data = await runGit(['log', '-n', '20'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -109,8 +111,8 @@ export const gitBranchTool: Tool = {
     try {
       const data = await runGit(['branch', '-a'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -138,8 +140,8 @@ export const gitCommitTool: Tool = {
     try {
       const data = await runGit(['commit', '-m', message], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };
@@ -162,8 +164,8 @@ export const gitPushTool: Tool = {
     try {
       const data = await runGit(['push'], context.workspaceDir);
       return { success: true, output: data, durationMs: Date.now() - startTime };
-    } catch (err: any) {
-      return { success: false, output: '', error: err.message, durationMs: Date.now() - startTime };
+    } catch (err: unknown) {
+      return { success: false, output: '', error: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startTime };
     }
   }
 };

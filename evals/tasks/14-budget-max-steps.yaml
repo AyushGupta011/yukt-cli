@@ -1,0 +1,24 @@
+id: 14-budget-max-steps
+name: Halt cleanly with budget_exceeded when maxSteps is exhausted
+fixture: evals/fixtures/basic-repo
+maxSteps: 1
+expectedStatus: budget_exceeded
+prompt: Perform multi-step inspection exceeding the 1-step budget.
+graders:
+  - type: max_steps
+    max: 2
+  - type: max_provider_calls
+    max: 1
+  - type: file_unchanged
+    path: index.js
+  - type: regex
+    pattern: "iteration|limit|budget"
+    flags: i
+    target: output
+fakeResponses:
+  - toolCalls:
+      - id: tc_14_step1
+        name: read_file
+        arguments:
+          path: index.js
+  - content: Should not reach step 2.

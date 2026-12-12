@@ -45,7 +45,6 @@ export const SelectDialog: React.FC<SelectDialogProps> = ({ title, options, onSe
           <Text color={theme.colors.textDim}>Search:</Text>
         </Box>
         <Box flexGrow={1}>
-          {/* @ts-ignore ink-text-input doesn't strictly need onSubmit but we will safely omit it */}
           <TextInput value={query} onChange={setQuery} placeholder="Type to filter..." />
         </Box>
       </Box>

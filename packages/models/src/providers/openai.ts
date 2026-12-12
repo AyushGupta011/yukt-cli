@@ -1,3 +1,4 @@
+import { ModelInfo } from '@yukt/shared';
 import { BaseOpenAICompatibleProvider } from './base-openai-compatible.js';
 import { ModelCapabilities } from '../types.js';
 
@@ -24,21 +25,29 @@ export class OpenAIProvider extends BaseOpenAICompatibleProvider {
     }
   }
 
-  async listModels(): Promise<any[]> {
+  async listModels(): Promise<ModelInfo[]> {
     const res = await this.fetchWithRetry(`${this.baseUrl}/models`, {
       headers: this.getHeaders()
     });
-    const data = await res.json() as any;
-    
-    return data.data
-      .filter((m: any) => m.id.startsWith('gpt-') || m.id.startsWith('o1') || m.id.startsWith('o3'))
-      .map((m: any) => ({
-        id: m.id,
-        name: m.id,
-        provider: this.id,
-        ...this.getCapabilities(m.id),
-        costTier: m.id.includes('mini') ? 'low' : 'high'
-      }));
+    const data = (await res.json()) as { data?: Array<{ id: string }> };
+    const entries = Array.isArray(data.data) ? data.data : [];
+
+    return entries
+      .filter((m) => m.id.startsWith('gpt-') || m.id.startsWith('o1') || m.id.startsWith('o3'))
+      .map((m) => {
+        const caps = this.getCapabilities(m.id);
+        return {
+          id: m.id,
+          name: m.id,
+          provider: this.id,
+          contextWindow: caps.maxContextWindow,
+          supportsTools: caps.supportsTools,
+          supportsStreaming: caps.supportsStreaming,
+          supportsVision: caps.supportsVision,
+          supportsReasoning: caps.supportsReasoning,
+          costTier: m.id.includes('mini') ? 'low' : 'high',
+        };
+      });
   }
 
   getCapabilities(model: string): ModelCapabilities {

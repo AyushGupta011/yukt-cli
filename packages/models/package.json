@@ -14,18 +14,15 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "clean": "rimraf dist"
+    "clean": "node ../../scripts/clean.mjs dist"
   },
   "dependencies": {
-    "@yukt/shared": "*",
-    "@yukt/config": "*",
-    "zod": "^3.23.0",
-    "pino": "^9.0.0"
+    "@yukt/shared": "workspace:*",
+    "@yukt/config": "workspace:*"
   },
   "devDependencies": {
-    "tsup": "^8.0.0",
+    "tsup": "^8.5.1",
     "typescript": "^5.4.0",
-    "rimraf": "^5.0.0",
     "@types/node": "^20.0.0"
   }
 }

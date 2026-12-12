@@ -1,28 +1,56 @@
 // The requested types for @yukt/core
-import { Message, AgentResult, ExecutionMode, YuktEvent, ModelInfo } from '@yukt/shared';
-import { LLMProvider } from '@yukt/models';
+import { Message, AgentResult, ExecutionMode, YuktEvent, ModelInfo, TodoItem, YuktLogger } from '@yukt/shared';
+import { LLMProvider, ModelRouter } from '@yukt/models';
 import { ToolGateway, PermissionManager } from '@yukt/tools';
 import { SafetyLayer } from '@yukt/safety';
 import { ContextMemory, ContextBuilder } from '@yukt/context';
-import { LimitsConfig } from '@yukt/config';
+import { LimitsConfig, ModelPricingEntry } from '@yukt/config';
+import { ToolCallRecord } from '@yukt/storage';
+import type { SessionPersistence } from './session-store.js';
+import type { WorkspaceSnapshotManager } from './snapshot-manager.js';
+import type { SessionTraceLogger } from './trace-logger.js';
+
+export interface ContextCompactionConfig {
+  maxTokens?: number;
+  compactThresholdRatio?: number;
+  keepRecentMessages?: number;
+  summaryModel?: string;
+}
+
+export type AgentLogger = YuktLogger;
 
 export interface AgentContext {
   sessionId: string;
+  agentRunId?: string;
   userRequest: string;
   taskState: TaskState;
   workspace: string;
   toolGateway: ToolGateway;
   provider: LLMProvider;
   model: ModelInfo;
+  modelRouter?: ModelRouter;
+  fallbackModels?: string[];
+  fallbackProviders?: string[];
+  summaryProvider?: LLMProvider;
+  contextConfig?: ContextCompactionConfig;
+  pricing?: Record<string, ModelPricingEntry>;
+  persistence?: SessionPersistence;
+  snapshotManager?: WorkspaceSnapshotManager;
+  traceLogger?: SessionTraceLogger;
+  completedToolCalls?: Map<string, ToolCallRecord>;
   safety: SafetyLayer;
   memory: ContextMemory;
   contextBuilder: ContextBuilder;
   mode: ExecutionMode;
   signal: AbortSignal;
   limits: LimitsConfig;
+  sandbox?: boolean;
+  sandboxImage?: string;
+  todos?: TodoItem[];
+  injectionTainted?: boolean;
   messages: Message[];
   permissions: PermissionManager;
-  logger: Console;
+  logger: AgentLogger;
   onEvent: (event: YuktEvent) => void;
   onStream: (content: string) => void;
 }

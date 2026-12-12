@@ -14,7 +14,7 @@ export const IGNORED_DIRS = ['node_modules', '.git', 'dist', 'build', 'coverage'
 export const IGNORED_FILES = ['.env', '.env.local', '.env.production', 'credentials.json'];
 
 export const SENSITIVE_PATTERNS = [
-  /(?:api[_\-]?key|access[_\-]?token|secret|password|bearer)[=:\s]+["']?([a-zA-Z0-9_\-\.]{10,})["']?/i,
+  /(?:api[_-]?key|access[_-]?token|secret|password|bearer)[=:\s]+["']?([a-zA-Z0-9_.-]{10,})["']?/i,
   /ghp_[a-zA-Z0-9]{36}/,
   /sk-[a-zA-Z0-9]{48}/,
 ];

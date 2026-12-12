@@ -1,0 +1,60 @@
+id: 06-refactor-extract
+name: Refactor duplicate price formatting into shared helper
+fixture: evals/fixtures/basic-repo
+setupFiles:
+  formatter.js: |
+    export function formatItemA(name, price) {
+      return `${name}: $${Number(price).toFixed(2)}`;
+    }
+    export function formatItemB(title, amount) {
+      return `${title}: $${Number(amount).toFixed(2)}`;
+    }
+  test.js: |
+    import assert from 'node:assert/strict';
+    import { formatItemA, formatItemB } from './formatter.js';
+    assert.equal(formatItemA('Book', 12), 'Book: $12.00');
+    assert.equal(formatItemB('Pen', 1.5), 'Pen: $1.50');
+prompt: Refactor formatItemA and formatItemB in formatter.js to share a formatCurrencyLabel helper and verify with node test.js.
+graders:
+  - type: tests_pass
+    command: node test.js
+  - type: file_contains
+    path: formatter.js
+    contains: formatCurrencyLabel
+  - type: max_steps
+    max: 5
+fakeResponses:
+  - toolCalls:
+      - id: tc_06_read
+        name: read_file
+        arguments:
+          path: formatter.js
+  - toolCalls:
+      - id: tc_06_edit
+        name: edit_file
+        arguments:
+          path: formatter.js
+          edits:
+            - oldText: |
+                export function formatItemA(name, price) {
+                  return `${name}: $${Number(price).toFixed(2)}`;
+                }
+                export function formatItemB(title, amount) {
+                  return `${title}: $${Number(amount).toFixed(2)}`;
+                }
+              newText: |
+                export function formatCurrencyLabel(label, value) {
+                  return `${label}: $${Number(value).toFixed(2)}`;
+                }
+                export function formatItemA(name, price) {
+                  return formatCurrencyLabel(name, price);
+                }
+                export function formatItemB(title, amount) {
+                  return formatCurrencyLabel(title, amount);
+                }
+  - toolCalls:
+      - id: tc_06_test
+        name: execute_command
+        arguments:
+          command: node test.js
+  - content: Refactored formatter.js to share formatCurrencyLabel and verified node test.js passes.

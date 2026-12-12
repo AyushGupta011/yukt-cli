@@ -1,7 +1,14 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ModelRegistry, ModelRouter, ProviderRegistry } from '@yukt/models';
+import {
+  CancellationError,
+  FakeModel,
+  ModelRegistry,
+  ModelRouter,
+  ProviderError,
+  ProviderRegistry,
+} from '@yukt/models';
 import type { ModelInfo } from '@yukt/shared';
-import type { LLMProvider, ModelCapabilities } from '@yukt/models';
+import type { LLMProvider, ModelCapabilities, StreamEvent } from '@yukt/models';
 
 function makeModel(id: string, provider: string, costTier: ModelInfo['costTier'], caps: Partial<ModelCapabilities> = {}): ModelInfo {
   return {
@@ -103,5 +110,94 @@ describe('ModelRouter', () => {
     const providerRegistry = new ProviderRegistry();
     const router = new ModelRouter(registry, providerRegistry);
     await expect(router.selectModel({})).rejects.toThrow('No models available');
+  });
+});
+
+describe('FakeModel', () => {
+  it('returns scripted ordered responses and records requests', async () => {
+    const fake = new FakeModel({
+      responses: [
+        { content: 'first', usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+        {
+          content: '',
+          toolCalls: [{ id: 'tc_1', name: 'read_file', arguments: { path: 'a.ts' } }],
+          usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
+        },
+      ],
+    });
+
+    const r1 = await fake.generate({
+      model: 'fake-model',
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    const r2 = await fake.generate({
+      model: 'fake-model',
+      messages: [
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'first' },
+        { role: 'user', content: 'read a.ts' },
+      ],
+      tools: [{ name: 'read_file', description: 'Read file', parameters: { type: 'object' } }],
+    });
+
+    expect(r1.content).toBe('first');
+    expect(r1.usage).toEqual({ inputTokens: 5, outputTokens: 2, totalTokens: 7 });
+    expect(r2.toolCalls).toHaveLength(1);
+    expect(r2.finishReason).toBe('tool_calls');
+    expect(fake.recordedRequests).toHaveLength(2);
+    expect(fake.recordedRequests[0]?.messages).toHaveLength(1);
+    expect(fake.recordedRequests[1]?.tools?.[0]?.name).toBe('read_file');
+  });
+
+  it('streams tool_call_delta events with id and index on every chunk and reports usage', async () => {
+    const fake = new FakeModel({
+      responses: [
+        {
+          content: 'Working on it',
+          chunkSize: 5,
+          toolCalls: [{ id: 'call_42', name: 'read_file', arguments: { path: 'src/index.ts' } }],
+          usage: { inputTokens: 15, outputTokens: 9, totalTokens: 24 },
+        },
+      ],
+    });
+
+    const events: StreamEvent[] = [];
+    for await (const ev of fake.stream({
+      model: 'fake-model',
+      messages: [{ role: 'user', content: 'check index' }],
+    })) {
+      events.push(ev);
+    }
+
+    const deltas = events.filter((e) => e.type === 'tool_call_delta');
+    expect(deltas.length).toBeGreaterThan(1);
+    for (const d of deltas) {
+      expect(d.toolCall?.id).toBe('call_42');
+      expect(d.toolCall?.index).toBe(0);
+      expect(typeof d.toolCall?.arguments).toBe('string');
+    }
+    const usageEvent = events.find((e) => e.type === 'usage');
+    expect(usageEvent?.usage).toEqual({ inputTokens: 15, outputTokens: 9, totalTokens: 24 });
+  });
+
+  it('injects failures by 1-based call number (429, 500, timeout, abort)', async () => {
+    const fake = new FakeModel({
+      responses: [{ content: 'recovered' }],
+      failures: {
+        1: { kind: '429' },
+        2: { kind: '500' },
+        3: { kind: 'timeout' },
+        4: { kind: 'abort' },
+      },
+    });
+
+    const req = { model: 'fake-model', messages: [{ role: 'user' as const, content: 'hi' }] };
+    await expect(fake.generate(req)).rejects.toThrowError(ProviderError);
+    await expect(fake.generate(req)).rejects.toThrowError(/500/);
+    await expect(fake.generate(req)).rejects.toThrowError(/timed out/);
+    await expect(fake.generate(req)).rejects.toThrowError(CancellationError);
+
+    const ok = await fake.generate(req);
+    expect(ok.content).toBe('recovered');
   });
 });

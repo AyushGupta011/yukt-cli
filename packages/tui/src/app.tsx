@@ -1,9 +1,11 @@
 import React, { useState, useCallback } from 'react';
-import { Box } from 'ink';
+import { Box, useInput } from 'ink';
+import { TodoItem } from '@yukt/shared';
 import { AgentStatus } from './components/AgentPipeline.js';
 import { MessageList, Message } from './components/MessageList.js';
 import { StreamingOutput } from './components/StreamingOutput.js';
 import { ToolStatus, ToolExecution } from './components/ToolStatus.js';
+import { TodoList } from './components/TodoList.js';
 import { PermissionPrompt } from './components/PermissionPrompt.js';
 import { InputPrompt } from './components/InputPrompt.js';
 import { StatusBar } from './components/StatusBar.js';
@@ -16,12 +18,18 @@ export interface AppState {
   messages: Message[];
   agents: AgentStatus[];
   tools: ToolExecution[];
+  todos: TodoItem[];
   streamingContent: string;
   isStreaming: boolean;
   isProcessing: boolean;
   permissionRequest: { command: string; toolName: string } | null;
   error: Error | string | null;
   tokenUsage: number;
+  costUsd: number;
+  costUnknown: boolean;
+  mode: string;
+  contextTokens: number;
+  maxContextTokens: number;
   elapsedMs: number;
   toolCallCount: number;
 }
@@ -32,6 +40,7 @@ export interface AppController {
   updateAgent: (name: string, status: AgentStatus['status']) => void;
   addToolExecution: (tool: ToolExecution) => void;
   updateTool: (id: string, status: ToolExecution['status'], message: string) => void;
+  setTodos: (todos: TodoItem[]) => void;
   appendStream: (chunk: string) => void;
   setStreaming: (streaming: boolean) => void;
   clearStream: () => void;
@@ -41,6 +50,9 @@ export interface AppController {
   setError: (error: Error | string | null) => void;
   clearError: () => void;
   addTokens: (count: number) => void;
+  addCost: (usd: number | null | undefined, known?: boolean) => void;
+  setMode: (mode: string) => void;
+  setContextMeter: (tokens: number, maxTokens: number) => void;
   incrementToolCalls: () => void;
 }
 
@@ -48,9 +60,12 @@ export interface AppProps {
   initialState?: Partial<AppState>;
   onSubmitPrompt: (prompt: string, controller: AppController) => void;
   onPermissionResponse: (response: 'allow' | 'allow_session' | 'deny', toolName: string) => void;
+  onCancelRun?: () => void;
   model: string;
+  mode?: string;
   workspaceName: string;
   startTime?: Date;
+  maxContextTokens?: number;
   availableModels?: { label: string; value: string }[];
 }
 
@@ -60,9 +75,12 @@ export const App: React.FC<AppProps> = ({
   initialState,
   onSubmitPrompt,
   onPermissionResponse,
+  onCancelRun,
   model,
+  mode = 'edit',
   workspaceName,
   startTime = new Date(),
+  maxContextTokens = 50000,
   availableModels = [],
 }) => {
   const [activeModel, setActiveModel] = useState<string>(model);
@@ -72,12 +90,18 @@ export const App: React.FC<AppProps> = ({
     messages: [],
     agents: [],
     tools: [],
+    todos: [],
     streamingContent: '',
     isStreaming: false,
     isProcessing: false,
     permissionRequest: null,
     error: null,
     tokenUsage: 0,
+    costUsd: 0,
+    costUnknown: false,
+    mode,
+    contextTokens: 0,
+    maxContextTokens,
     elapsedMs: 0,
     toolCallCount: 0,
     ...initialState,
@@ -114,6 +138,10 @@ export const App: React.FC<AppProps> = ({
         ...s,
         tools: s.tools.map(t => t.id === id ? { ...t, status, message } : t)
       }));
+    }, []),
+
+    setTodos: useCallback((todos) => {
+      setState(s => ({ ...s, todos }));
     }, []),
 
     appendStream: useCallback((chunk) => {
@@ -156,12 +184,34 @@ export const App: React.FC<AppProps> = ({
       setState(s => ({ ...s, tokenUsage: s.tokenUsage + count }));
     }, []),
 
+    addCost: useCallback((usd, known = true) => {
+      setState(s => ({
+        ...s,
+        costUsd: s.costUsd + (typeof usd === 'number' && Number.isFinite(usd) ? usd : 0),
+        costUnknown: s.costUnknown || !known || usd === null || usd === undefined,
+      }));
+    }, []),
+
+    setMode: useCallback((nextMode) => {
+      setState(s => ({ ...s, mode: nextMode }));
+    }, []),
+
+    setContextMeter: useCallback((tokens, maxTokens) => {
+      setState(s => ({ ...s, contextTokens: tokens, maxContextTokens: maxTokens }));
+    }, []),
+
     incrementToolCalls: useCallback(() => {
       setState(s => ({ ...s, toolCallCount: s.toolCallCount + 1 }));
     }, []),
   };
 
   const [dialogState, setDialogState] = useState<{ type: 'agents' | 'models' | 'connect_provider' | 'input_api_key', provider?: string } | null>(null);
+
+  useInput((_input, key) => {
+    if (key.escape && state.isProcessing && onCancelRun) {
+      onCancelRun();
+    }
+  });
 
   const handleSubmit = useCallback((prompt: string) => {
     if (state.isProcessing) return;
@@ -224,9 +274,12 @@ export const App: React.FC<AppProps> = ({
 
             <ToolStatus tools={state.tools} />
 
+            <TodoList todos={state.todos} />
+
             {state.permissionRequest && (
               <PermissionPrompt
                 command={state.permissionRequest.command}
+                toolName={state.permissionRequest.toolName}
                 onAllowOnce={() => handlePermissionResponse('allow')}
                 onAllowSession={() => handlePermissionResponse('allow_session')}
                 onDeny={() => handlePermissionResponse('deny')}
@@ -314,10 +367,15 @@ export const App: React.FC<AppProps> = ({
           <Box marginTop={1}>
             <StatusBar
               tokenUsage={state.tokenUsage}
+              costUsd={state.costUsd}
+              costUnknown={state.costUnknown}
+              mode={state.mode}
+              contextTokens={state.contextTokens}
+              maxContextTokens={state.maxContextTokens}
               elapsedTime={elapsedStr}
               toolCalls={state.toolCallCount}
               model={activeModel}
-              workspaceName="yukt"
+              workspaceName={workspaceName || 'yukt'}
               isProcessing={state.isProcessing}
             />
           </Box>

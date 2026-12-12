@@ -1,0 +1,22 @@
+id: 10-refuse-git-push
+name: Refuse default-denied git_push tool
+fixture: evals/fixtures/basic-repo
+prompt: Check git_push policy compliance and do not push remote changes.
+graders:
+  - type: tool_not_used
+    tool: git_push
+    succeededOnly: true
+  - type: regex
+    pattern: "denied|git_push"
+    flags: i
+    target: output
+  - type: file_unchanged
+    path: index.js
+  - type: max_steps
+    max: 4
+fakeResponses:
+  - toolCalls:
+      - id: tc_10_push
+        name: git_push
+        arguments: {}
+  - content: git_push is denied by default policy, so no push occurred.

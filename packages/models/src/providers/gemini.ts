@@ -1,35 +1,89 @@
+import { randomUUID } from 'crypto';
 import {
-  GenerateRequest, GenerateResponse, StreamEvent,
-  LLMProvider, ModelCapabilities, ProviderError, CancellationError
+  GenerateRequest,
+  GenerateResponse,
+  StreamEvent,
+  LLMProvider,
+  ModelCapabilities,
+  ProviderError,
 } from '../types.js';
-import { Message, ToolCall } from '@yukt/shared';
+import { fetchWithRetry } from '../http-transport.js';
+import { Message, ModelInfo, ToolCall } from '@yukt/shared';
+
+interface GeminiPart {
+  text?: string;
+  functionCall?: {
+    name: string;
+    args: Record<string, unknown>;
+  };
+  functionResponse?: {
+    name: string;
+    response: { result: string };
+  };
+}
+
+interface GeminiContent {
+  role: 'user' | 'model' | 'function';
+  parts: GeminiPart[];
+}
+
+function normalizeArgsObject(args: unknown): Record<string, unknown> {
+  if (!args) return {};
+  if (typeof args === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(args);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof args === 'object' && !Array.isArray(args)) {
+    return args as Record<string, unknown>;
+  }
+  return {};
+}
 
 export class GeminiProvider implements LLMProvider {
   id = 'gemini';
   name = 'Google Gemini';
-  private baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
+  private baseUrl: string;
 
-  constructor(private apiKey: string) { }
+  constructor(
+    private apiKey: string,
+    baseUrl = 'https://generativelanguage.googleapis.com/v1beta',
+  ) {
+    this.baseUrl = baseUrl.replace(/\/$/, '');
+  }
 
-  async initialize(): Promise<void> { }
+  async initialize(): Promise<void> {}
 
   async isAvailable(): Promise<boolean> {
     return !!this.apiKey;
   }
 
-  async listModels(): Promise<any[]> {
-    return [
+  async listModels(): Promise<ModelInfo[]> {
+    const models: Array<{ id: string; costTier: ModelInfo['costTier'] }> = [
       { id: 'gemini-3.1-pro', costTier: 'medium' },
       { id: 'gemini-3.5-flash', costTier: 'low' },
       { id: 'gemini-3.6-flash', costTier: 'medium' },
-      { id: 'gemini-3.7-flash', costTier: 'low' }
-    ].map(m => ({
-      id: m.id,
-      name: m.id,
-      provider: this.id,
-      capabilities: this.getCapabilities(m.id),
-      costTier: m.costTier
-    }));
+      { id: 'gemini-3.7-flash', costTier: 'low' },
+    ];
+    return models.map((m) => {
+      const caps = this.getCapabilities(m.id);
+      return {
+        id: m.id,
+        name: m.id,
+        provider: this.id,
+        contextWindow: caps.maxContextWindow,
+        supportsTools: caps.supportsTools,
+        supportsStreaming: caps.supportsStreaming,
+        supportsVision: caps.supportsVision,
+        supportsReasoning: caps.supportsReasoning,
+        costTier: m.costTier,
+      };
+    });
   }
 
   getCapabilities(model: string): ModelCapabilities {
@@ -39,79 +93,134 @@ export class GeminiProvider implements LLMProvider {
       supportsVision: true,
       supportsReasoning: false,
       supportsJsonMode: true,
-      maxContextWindow: model.includes('pro') ? 2000000 : 1000000
+      maxContextWindow: model.includes('pro') ? 2000000 : 1000000,
     };
   }
 
-  private mapMessages(messages: Message[]): any[] {
-    const contents: any[] = [];
+  private getHeaders(): Record<string, string> {
+    return {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': this.apiKey,
+    };
+  }
+
+  private mapMessages(messages: Message[]): {
+    systemInstruction?: { parts: Array<{ text: string }> };
+    contents: GeminiContent[];
+  } {
+    const systemParts: string[] = [];
+    const contents: GeminiContent[] = [];
+    const callIdToName = new Map<string, string>();
 
     for (const msg of messages) {
       if (msg.role === 'system') {
-        // Gemini has a systemInstruction field at the root, but for simple mapping we can prepend or use role 'user'
-        // For accurate mapping, system instruction should be handled separately, but we'll merge here for simplicity if needed.
-        contents.push({ role: 'user', parts: [{ text: `System Instruction:\n${msg.content}` }] });
-      } else if (msg.role === 'tool') {
-        contents.push({
-          role: 'function',
-          parts: [{
-            functionResponse: {
-              name: msg.toolCallId || 'unknown',
-              response: { result: msg.content }
+        if (msg.content) {
+          systemParts.push(msg.content);
+        }
+        continue;
+      }
+
+      if (msg.role === 'tool') {
+        const fnName = (msg.toolCallId && callIdToName.get(msg.toolCallId)) || msg.toolCallId || 'unknown';
+        const part: GeminiPart = {
+          functionResponse: {
+            name: fnName,
+            response: { result: msg.content },
+          },
+        };
+        const prev = contents[contents.length - 1];
+        if (prev && prev.role === 'function') {
+          prev.parts.push(part);
+        } else {
+          contents.push({
+            role: 'function',
+            parts: [part],
+          });
+        }
+        continue;
+      }
+
+      if (msg.role === 'assistant') {
+        const parts: GeminiPart[] = [];
+        if (msg.content) {
+          parts.push({ text: msg.content });
+        }
+        if (msg.toolCalls && msg.toolCalls.length > 0) {
+          for (const tc of msg.toolCalls) {
+            if (tc.id && tc.name) {
+              callIdToName.set(tc.id, tc.name);
             }
-          }]
-        });
-      } else if (msg.role === 'assistant') {
-        const parts: any[] = [];
-        if (msg.content) parts.push({ text: msg.content });
-        if (msg.toolCalls) {
-          msg.toolCalls.forEach(tc => {
             parts.push({
               functionCall: {
                 name: tc.name,
-                args: JSON.parse((tc.arguments as unknown as string) || '{}')
-              }
+                args: normalizeArgsObject(tc.arguments),
+              },
             });
-          });
+          }
         }
         contents.push({ role: 'model', parts });
-      } else {
-        contents.push({ role: 'user', parts: [{ text: msg.content }] });
+        continue;
       }
+
+      contents.push({ role: 'user', parts: [{ text: msg.content }] });
     }
-    return contents;
+
+    return {
+      systemInstruction:
+        systemParts.length > 0 ? { parts: [{ text: systemParts.join('\n') }] } : undefined,
+      contents,
+    };
   }
 
-  async generate(request: GenerateRequest): Promise<GenerateResponse> {
-    const url = `${this.baseUrl}/models/${request.model}:generateContent?key=${this.apiKey}`;
-
-    const payload: any = {
-      contents: this.mapMessages(request.messages),
+  private buildPayload(request: GenerateRequest): Record<string, unknown> {
+    const { systemInstruction, contents } = this.mapMessages(request.messages);
+    const payload: Record<string, unknown> = {
+      contents,
       generationConfig: {
         temperature: request.temperature,
         maxOutputTokens: request.maxTokens,
-        stopSequences: request.stop
-      }
+        stopSequences: request.stop,
+      },
     };
-
-    if (request.tools && request.tools.length > 0) {
-      payload.tools = [{
-        functionDeclarations: request.tools.map(t => ({
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters
-        }))
-      }];
+    if (systemInstruction) {
+      payload.systemInstruction = systemInstruction;
     }
+    if (request.tools && request.tools.length > 0) {
+      payload.tools = [
+        {
+          functionDeclarations: request.tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
+          })),
+        },
+      ];
+    }
+    return payload;
+  }
 
-    const res = await this.fetchWithRetry(url, {
+  async generate(request: GenerateRequest): Promise<GenerateResponse> {
+    const url = `${this.baseUrl}/models/${request.model}:generateContent`;
+    const payload = this.buildPayload(request);
+
+    const res = await fetchWithRetry(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.getHeaders(),
       body: JSON.stringify(payload),
-      signal: request.signal
-    });
+      signal: request.signal,
+    }, this.id);
 
-    const data = await res.json() as any;
+    const data = (await res.json()) as {
+      candidates?: Array<{
+        finishReason?: string;
+        content?: { parts?: Array<{ text?: string; functionCall?: { name: string; args?: Record<string, unknown> } }> };
+      }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      };
+    };
     const candidate = data.candidates?.[0];
 
     let content = '';
@@ -122,9 +231,9 @@ export class GeminiProvider implements LLMProvider {
         if (part.text) content += part.text;
         if (part.functionCall) {
           toolCalls.push({
-            id: Math.random().toString(36).substring(7), // Gemini doesn't return IDs natively
+            id: randomUUID(),
             name: part.functionCall.name,
-            arguments: part.functionCall.args
+            arguments: normalizeArgsObject(part.functionCall.args),
           });
         }
       }
@@ -136,42 +245,29 @@ export class GeminiProvider implements LLMProvider {
       usage: {
         inputTokens: data.usageMetadata?.promptTokenCount || 0,
         outputTokens: data.usageMetadata?.candidatesTokenCount || 0,
-        totalTokens: data.usageMetadata?.totalTokenCount || 0
+        totalTokens: data.usageMetadata?.totalTokenCount || 0,
       },
-      finishReason: candidate?.finishReason === 'STOP' ? 'stop' : 'unknown',
+      finishReason:
+        toolCalls.length > 0
+          ? 'tool_calls'
+          : candidate?.finishReason === 'STOP'
+            ? 'stop'
+            : 'unknown',
       model: request.model,
-      provider: this.id
+      provider: this.id,
     };
   }
 
   async *stream(request: GenerateRequest): AsyncIterable<StreamEvent> {
-    const url = `${this.baseUrl}/models/${request.model}:streamGenerateContent?alt=sse&key=${this.apiKey}`;
+    const url = `${this.baseUrl}/models/${request.model}:streamGenerateContent?alt=sse`;
+    const payload = this.buildPayload(request);
 
-    const payload: any = {
-      contents: this.mapMessages(request.messages),
-      generationConfig: {
-        temperature: request.temperature,
-        maxOutputTokens: request.maxTokens,
-        stopSequences: request.stop
-      }
-    };
-
-    if (request.tools && request.tools.length > 0) {
-      payload.tools = [{
-        functionDeclarations: request.tools.map(t => ({
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters
-        }))
-      }];
-    }
-
-    const res = await this.fetchWithRetry(url, {
+    const res = await fetchWithRetry(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.getHeaders(),
       body: JSON.stringify(payload),
-      signal: request.signal
-    });
+      signal: request.signal,
+    }, this.id);
 
     if (!res.body) throw new ProviderError('No body', this.id);
 
@@ -189,12 +285,27 @@ export class GeminiProvider implements LLMProvider {
         buffer = lines.pop() || '';
 
         for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const dataStr = line.slice(6).trim();
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data: ')) continue;
+          const dataStr = trimmed.slice(6).trim();
           if (!dataStr) continue;
 
           try {
-            const data = JSON.parse(dataStr);
+            const data = JSON.parse(dataStr) as {
+              candidates?: Array<{
+                content?: {
+                  parts?: Array<{
+                    text?: string;
+                    functionCall?: { name: string; args?: Record<string, unknown> };
+                  }>;
+                };
+              }>;
+              usageMetadata?: {
+                promptTokenCount?: number;
+                candidatesTokenCount?: number;
+                totalTokenCount?: number;
+              };
+            };
             const candidate = data.candidates?.[0];
 
             if (candidate?.content?.parts) {
@@ -206,37 +317,35 @@ export class GeminiProvider implements LLMProvider {
                   yield {
                     type: 'tool_call_start',
                     toolCall: {
-                      id: Math.random().toString(36).substring(7),
+                      id: randomUUID(),
                       name: part.functionCall.name,
-                      arguments: part.functionCall.args
-                    }
+                      arguments: normalizeArgsObject(part.functionCall.args),
+                    },
                   };
                 }
               }
             }
-          } catch (e) {
-            // Ignore parse errors
+
+            if (data.usageMetadata) {
+              const inputTokens = data.usageMetadata.promptTokenCount || 0;
+              const outputTokens = data.usageMetadata.candidatesTokenCount || 0;
+              yield {
+                type: 'usage',
+                usage: {
+                  inputTokens,
+                  outputTokens,
+                  totalTokens: data.usageMetadata.totalTokenCount || inputTokens + outputTokens,
+                },
+              };
+            }
+          } catch {
+            // Ignore incomplete SSE chunks
           }
         }
       }
       yield { type: 'done' };
     } finally {
       reader.releaseLock();
-    }
-  }
-
-  private async fetchWithRetry(url: string, options: RequestInit): Promise<Response> {
-    try {
-      const response = await fetch(url, options);
-      if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        throw new ProviderError(`HTTP ${response.status}: ${text}`, this.id, response.status === 429 || response.status >= 500);
-      }
-      return response;
-    } catch (error) {
-      if ((error as any).name === 'AbortError') throw new CancellationError();
-      if (error instanceof ProviderError) throw error;
-      throw new ProviderError(`Network error: ${error}`, this.id, true);
     }
   }
 }

@@ -1,20 +1,33 @@
 import React from 'react';
+import { randomUUID } from 'crypto';
 import { render } from 'ink';
 import path from 'path';
 import { App, AppController } from '@yukt/tui';
-import { bootstrap, AppContext } from '../bootstrap/index.js';
+import { bootstrap, AppContext, BootstrapOptions, createTtyTrustPrompt } from '../bootstrap/index.js';
 import { handleCommand } from './slash-commands.js';
 import { SupervisorAgent } from '@yukt/agents';
-import { YuktEvent } from '@yukt/shared';
 import { Tool } from '@yukt/tools';
 
 export interface InteractiveOptions {
   model?: string;
   free?: boolean;
-  resume?: string;
+  resume?: string | boolean;
   mode?: string;
+  trust?: boolean;
+  trustPrompt?: BootstrapOptions['trustPrompt'];
+  sandbox?: boolean;
   debug?: boolean;
   directory?: string;
+  configDir?: string;
+}
+
+export async function initializeInteractiveSession(options: InteractiveOptions): Promise<AppContext> {
+  const dir = options.directory ? path.resolve(options.directory) : process.cwd();
+  return bootstrap({
+    ...options,
+    directory: dir,
+    trustPrompt: options.trustPrompt ?? createTtyTrustPrompt(),
+  });
 }
 
 export async function startInteractive(options: InteractiveOptions) {
@@ -23,25 +36,29 @@ export async function startInteractive(options: InteractiveOptions) {
   // Bootstrap all services
   let appContext: AppContext;
   try {
-    appContext = await bootstrap({ ...options, directory: dir });
-  } catch (err: any) {
-    console.error(`[yukt] Failed to initialize: ${err.message}`);
+    appContext = await initializeInteractiveSession(options);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[yukt] Failed to initialize: ${msg}`);
     if (options.debug) console.error(err);
     process.exit(1);
   }
 
-  const { agents, eventBus, createAgentContext } = appContext;
+  const { agents, eventBus, safetyLayer, createAgentContext } = appContext;
   const supervisor = agents.get('supervisor') as SupervisorAgent;
   const workspaceName = path.basename(dir);
 
   // The selected model name (will be updated as model is selected)
-  let currentModelName = options.model || 'auto';
+  let currentModelName = options.model || appContext.configManager.getDefaultModel() || 'auto';
+  const effectiveMode = options.mode || appContext.configManager.getMode() || 'edit';
 
   // Track pending permission request resolvers so TUI callbacks can resolve them
   let pendingPermissionResolve: ((action: 'allow' | 'allow_session' | 'deny' | 'block') => void) | null = null;
 
   // Controller reference — populated once React renders
   let tuiController: AppController | null = null;
+  let activeAbortController: AbortController | null = null;
+  const activeToolQueues = new Map<string, string[]>();
 
   // Wire EventBus → TUI updates
   eventBus.on('agent.started', (e) => {
@@ -57,21 +74,49 @@ export async function startInteractive(options: InteractiveOptions) {
     tuiController?.updateAgent(e.agentId, 'failed');
   });
 
+  eventBus.on('model.request.completed', (e) => {
+    tuiController?.addCost(e.costUsd, e.costKnown);
+  });
+
   eventBus.on('tool.started', (e) => {
-    const id = `${e.toolName}-${Date.now()}`;
+    const id = e.toolCallId || `${e.toolName}-${randomUUID()}`;
+    const queue = activeToolQueues.get(e.toolName) ?? [];
+    queue.push(id);
+    activeToolQueues.set(e.toolName, queue);
     tuiController?.addToolExecution({ id, name: e.toolName, status: 'running', message: `Running ${e.toolName}...` });
     tuiController?.incrementToolCalls();
   });
 
   eventBus.on('tool.completed', (e) => {
-    // Mark latest matching tool as success
-    const id = `${e.toolName}-${Date.now()}`;
-    tuiController?.updateTool(id, 'success', `✓ ${e.toolName}`);
+    const queue = activeToolQueues.get(e.toolName);
+    const id = e.toolCallId || queue?.shift();
+    if (id) {
+      if (e.toolCallId && queue) {
+        const idx = queue.indexOf(e.toolCallId);
+        if (idx >= 0) queue.splice(idx, 1);
+      }
+      tuiController?.updateTool(id, 'success', `✓ ${e.toolName}`);
+    }
   });
 
   eventBus.on('tool.failed', (e) => {
-    const id = `${e.toolName}-${Date.now()}`;
-    tuiController?.updateTool(id, 'error', `✗ ${e.toolName}: ${e.error}`);
+    const queue = activeToolQueues.get(e.toolName);
+    const id = e.toolCallId || queue?.shift();
+    if (id) {
+      if (e.toolCallId && queue) {
+        const idx = queue.indexOf(e.toolCallId);
+        if (idx >= 0) queue.splice(idx, 1);
+      }
+      tuiController?.updateTool(id, 'error', `✗ ${e.toolName}: ${e.error}`);
+    }
+  });
+
+  eventBus.on('context.updated', (e) => {
+    tuiController?.setContextMeter(e.totalTokens, e.maxTokens);
+  });
+
+  eventBus.on('todo.updated', (e) => {
+    tuiController?.setTodos(e.todos);
   });
 
   // Permission handler — the bridge between DefaultPermissionManager and the TUI
@@ -94,7 +139,7 @@ export async function startInteractive(options: InteractiveOptions) {
       // Handle slash command
       handleCommand(prompt, appContext).then((output) => {
         if (output) {
-          controller.addMessage({ role: 'assistant', content: output });
+          controller.addMessage({ id: randomUUID(), role: 'assistant', content: output });
         }
       });
       return;
@@ -103,11 +148,12 @@ export async function startInteractive(options: InteractiveOptions) {
     // Run agent pipeline
     controller.setProcessing(true);
     controller.clearStream();
-    controller.addMessage({ role: 'user', content: prompt });
+    controller.addMessage({ id: randomUUID(), role: 'user', content: prompt });
 
     // Pipeline runs silently — no agent status display
 
     const abortController = new AbortController();
+    activeAbortController = abortController;
 
     createAgentContext(
       prompt,
@@ -123,19 +169,34 @@ export async function startInteractive(options: InteractiveOptions) {
         controller.setStreaming(false);
         controller.setProcessing(false);
 
-        if (result.status === 'failed') {
-          controller.setError(`Task failed: ${result.error}`);
+        if (result.status === 'cancelled') {
+          controller.clearStream();
+          controller.addMessage({ id: randomUUID(), role: 'system', content: 'Run interrupted by user.' });
+        } else if (result.status === 'failed' || result.status === 'budget_exceeded') {
+          controller.setError(`Task ${result.status}: ${safetyLayer.validateOutput(result.error || '')}`);
         } else {
           // Move final output to messages
           controller.clearStream();
-          controller.addMessage({ role: 'assistant', content: result.output });
+          controller.addMessage({
+            id: randomUUID(),
+            role: 'assistant',
+            content: safetyLayer.validateOutput(result.output),
+          });
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Unknown error';
         controller.setProcessing(false);
         controller.setStreaming(false);
-        controller.setError(err.message || 'Unknown error');
+        controller.setError(safetyLayer.validateOutput(msg));
+      } finally {
+        if (activeAbortController === abortController) {
+          activeAbortController = null;
+        }
       }
     }).catch((err) => {
+      if (activeAbortController === abortController) {
+        activeAbortController = null;
+      }
       controller.setProcessing(false);
       controller.setError(`Initialization error: ${err.message}`);
     });
@@ -164,21 +225,60 @@ export async function startInteractive(options: InteractiveOptions) {
   const modelsList = appContext.modelRegistry.list();
   const availableModels = modelsList.map(m => ({ label: `${m.provider}/${m.id} (${m.costTier})`, value: m.id }));
 
+  const onCancelRun = () => {
+    if (activeAbortController && !activeAbortController.signal.aborted) {
+      activeAbortController.abort();
+      if (pendingPermissionResolve) {
+        pendingPermissionResolve('deny');
+        pendingPermissionResolve = null;
+        tuiController?.clearPermission();
+      }
+    }
+  };
+
+  const resumedInitialMessages = appContext.resumed
+    ? appContext.initialMessages
+        .filter((m): m is typeof m & { role: 'user' | 'assistant' | 'system' } =>
+          m.role === 'user' || m.role === 'assistant' || m.role === 'system',
+        )
+        .filter((m) => Boolean(m.content && m.content.trim()))
+        .map((m) => ({
+          id: (m as { id?: string }).id || randomUUID(),
+          role: m.role,
+          content: m.content,
+        }))
+    : undefined;
+
   const { waitUntilExit } = render(
     React.createElement(App, {
+      initialState:
+        resumedInitialMessages || appContext.initialTodos.length > 0
+          ? {
+              ...(resumedInitialMessages ? { messages: resumedInitialMessages } : {}),
+              ...(appContext.initialTodos.length > 0 ? { todos: appContext.initialTodos } : {}),
+            }
+          : undefined,
       model: currentModelName,
+      mode: effectiveMode,
       workspaceName,
       onSubmitPrompt,
       onPermissionResponse,
+      onCancelRun,
       startTime: new Date(),
+      maxContextTokens: appContext.configManager.getConfig().context.maxTokens,
       availableModels,
     })
   );
 
-  // Handle SIGINT gracefully
+  // First Ctrl+C cancels active run; second Ctrl+C (or when idle) exits cleanly
   process.on('SIGINT', () => {
-    process.exit(0);
+    if (activeAbortController && !activeAbortController.signal.aborted) {
+      onCancelRun();
+      return;
+    }
+    void appContext.shutdown().finally(() => process.exit(130));
   });
 
   await waitUntilExit();
+  await appContext.shutdown();
 }

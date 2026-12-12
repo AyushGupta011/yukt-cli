@@ -1,12 +1,15 @@
+import { randomUUID } from 'crypto';
 import path from 'path';
 
-export function generateId(length: number = 12): string {
-  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  let id = '';
-  for (let i = 0; i < length; i++) {
-    id += chars.charAt(Math.floor(Math.random() * chars.length));
+export function generateId(length?: number): string {
+  if (length === undefined) {
+    return randomUUID();
   }
-  return id;
+  let out = '';
+  while (out.length < length) {
+    out += randomUUID().replace(/-/g, '');
+  }
+  return out.slice(0, length);
 }
 
 export function maskSecret(value: string): string {

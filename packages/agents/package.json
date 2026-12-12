@@ -14,18 +14,17 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "clean": "rimraf dist"
+    "clean": "node ../../scripts/clean.mjs dist"
   },
   "dependencies": {
-    "@yukt/shared": "*",
-    "@yukt/core": "*",
-    "@yukt/tools": "*",
-    "@yukt/models": "*",
-    "@yukt/context": "*"
+    "@yukt/shared": "workspace:*",
+    "@yukt/core": "workspace:*",
+    "@yukt/tools": "workspace:*",
+    "@yukt/models": "workspace:*",
+    "@yukt/context": "workspace:*"
   },
   "devDependencies": {
-    "tsup": "^8.3.5",
-    "typescript": "^5.7.2",
-    "rimraf": "^6.0.1"
+    "tsup": "^8.5.1",
+    "typescript": "^5.7.2"
   }
 }
