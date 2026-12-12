@@ -99,4 +99,8 @@ export class SafetyLayer {
   getBudgetUsage(): ReturnType<BudgetEnforcer['getUsage']> {
     return this.budgetEnforcer.getUsage();
   }
+
+  resetTaskBudget(): void {
+    this.budgetEnforcer.resetRun();
+  }
 }

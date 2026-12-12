@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Box, useInput } from 'ink';
 import { TodoItem } from '@yukt/shared';
 import { AgentStatus } from './components/AgentPipeline.js';
@@ -54,6 +54,8 @@ export interface AppController {
   setMode: (mode: string) => void;
   setContextMeter: (tokens: number, maxTokens: number) => void;
   incrementToolCalls: () => void;
+  setAvailableModels: (models: { label: string; value: string }[]) => void;
+  setActiveModel: (model: string) => void;
 }
 
 export interface AppProps {
@@ -61,6 +63,7 @@ export interface AppProps {
   onSubmitPrompt: (prompt: string, controller: AppController) => void;
   onPermissionResponse: (response: 'allow' | 'allow_session' | 'deny', toolName: string) => void;
   onCancelRun?: () => void;
+  onSelectModel?: (modelId: string) => void;
   model: string;
   mode?: string;
   workspaceName: string;
@@ -76,6 +79,7 @@ export const App: React.FC<AppProps> = ({
   onSubmitPrompt,
   onPermissionResponse,
   onCancelRun,
+  onSelectModel,
   model,
   mode = 'edit',
   workspaceName,
@@ -84,7 +88,17 @@ export const App: React.FC<AppProps> = ({
   availableModels = [],
 }) => {
   const [activeModel, setActiveModel] = useState<string>(model);
+  const [models, setModels] = useState<{ label: string; value: string }[]>(availableModels);
   const [selectedAgentIndex, setSelectedAgentIndex] = useState(0);
+  const selectedAgent = AGENTS[selectedAgentIndex] ?? 'code native';
+  const activeAgentRef = useRef(selectedAgent);
+  const activeModelRef = useRef(activeModel);
+  activeAgentRef.current = selectedAgent;
+  activeModelRef.current = activeModel;
+
+  useEffect(() => {
+    setModels(availableModels);
+  }, [availableModels]);
 
   const [state, setState] = useState<AppState>({
     messages: [],
@@ -115,7 +129,17 @@ export const App: React.FC<AppProps> = ({
   // Controller — stable callbacks that update state
   const controller: AppController = {
     addMessage: useCallback((message) => {
-      setState(s => ({ ...s, messages: [...s.messages, message] }));
+      setState(s => ({
+        ...s,
+        messages: [
+          ...s.messages,
+          {
+            ...message,
+            agent: message.agent ?? activeAgentRef.current,
+            model: message.model ?? activeModelRef.current,
+          },
+        ],
+      }));
     }, []),
 
     setAgents: useCallback((agents) => {
@@ -203,6 +227,14 @@ export const App: React.FC<AppProps> = ({
     incrementToolCalls: useCallback(() => {
       setState(s => ({ ...s, toolCallCount: s.toolCallCount + 1 }));
     }, []),
+
+    setAvailableModels: useCallback((nextModels) => {
+      setModels(nextModels);
+    }, []),
+
+    setActiveModel: useCallback((nextModel) => {
+      setActiveModel(nextModel);
+    }, []),
   };
 
   const [dialogState, setDialogState] = useState<{ type: 'agents' | 'models' | 'connect_provider' | 'input_api_key', provider?: string } | null>(null);
@@ -253,7 +285,13 @@ export const App: React.FC<AppProps> = ({
   return (
     <Box flexDirection="column" height="100%">
       {showSplash ? (
-        <SplashView onSubmit={handleSubmit} model={model} workspaceName={workspaceName} />
+        <SplashView
+          onSubmit={handleSubmit}
+          model={activeModel}
+          workspaceName={workspaceName}
+          activeAgent={selectedAgent}
+          onSwitchAgent={() => setSelectedAgentIndex((i) => (i + 1) % AGENTS.length)}
+        />
       ) : (
         <>
           <Box flexDirection="column" flexGrow={1} overflowY="hidden">
@@ -266,7 +304,7 @@ export const App: React.FC<AppProps> = ({
             {/* {state.agents.length > 0 && <AgentPipeline agents={state.agents} />} */}
             <MessageList 
               messages={state.messages} 
-              activeAgent={state.agents.length > 0 ? state.agents[0]?.name : 'code native'}
+              activeAgent={selectedAgent}
               activeModel={activeModel}
             />
 
@@ -292,13 +330,13 @@ export const App: React.FC<AppProps> = ({
               {dialogState.type === 'agents' && (
                 <SelectDialog
                   title="Select agent"
-                  options={[
-                    { label: 'code native', value: 'code' },
-                    { label: 'search web', value: 'search' },
-                  ]}
-                  onSelect={() => { 
+                  options={AGENTS.map((a) => ({ label: a, value: a }))}
+                  onSelect={(val) => {
+                    const idx = AGENTS.indexOf(val);
+                    if (idx >= 0) {
+                      setSelectedAgentIndex(idx);
+                    }
                     setDialogState(null);
-                    // Add real logic for switching agents later
                   }}
                   onCancel={() => setDialogState(null)}
                 />
@@ -307,14 +345,17 @@ export const App: React.FC<AppProps> = ({
                 <SelectDialog
                   title="Select model"
                   options={[
-                    ...(availableModels.length > 0 ? availableModels : [{ label: 'Default', value: 'default' }]),
+                    ...(models.length > 0 ? models : [{ label: 'Default (no provider connected)', value: 'default' }]),
                     { label: '➔ Connect another provider (Ctrl+A)', value: '__connect__' }
                   ]}
-                  onSelect={(val) => { 
+                  onSelect={(val) => {
                     if (val === '__connect__') {
+                      setDialogState({ type: 'connect_provider' });
+                    } else if (val === 'default') {
                       setDialogState({ type: 'connect_provider' });
                     } else {
                       setActiveModel(val);
+                      onSelectModel?.(val);
                       setDialogState(null);
                     }
                   }}
@@ -326,14 +367,20 @@ export const App: React.FC<AppProps> = ({
                 <SelectDialog
                   title="Connect a provider"
                   options={[
-                    { label: 'OpenCode Zen (Recommended)', value: 'opencode' },
-                    { label: 'OpenAI (ChatGPT Plus/Pro or API key)', value: 'openai' },
-                    { label: 'Anthropic (API key)', value: 'anthropic' },
-                    { label: 'Gemini (API key)', value: 'gemini' },
                     { label: 'Groq (API key)', value: 'groq' },
+                    { label: 'Google Gemini (API key)', value: 'gemini' },
+                    { label: 'OpenAI (API key)', value: 'openai' },
+                    { label: 'Anthropic (API key)', value: 'anthropic' },
+                    { label: 'NVIDIA NIM (API key)', value: 'nvidia' },
+                    { label: 'Ollama (Local, no key)', value: 'ollama' },
                   ]}
-                  onSelect={(val) => { 
-                    setDialogState({ type: 'input_api_key', provider: val });
+                  onSelect={(val) => {
+                    if (val === 'ollama') {
+                      setDialogState(null);
+                      onSubmitPrompt('/connect ollama', controller);
+                    } else {
+                      setDialogState({ type: 'input_api_key', provider: val });
+                    }
                   }}
                   onCancel={() => setDialogState(null)}
                 />
@@ -341,7 +388,7 @@ export const App: React.FC<AppProps> = ({
               {dialogState.type === 'input_api_key' && dialogState.provider && (
                 <InputDialog
                   title={`Enter API Key for ${dialogState.provider}`}
-                  placeholder="Paste your API key here..."
+                  placeholder="Paste your API key or ${ENV_VAR}..."
                   onSubmit={(key) => {
                     setDialogState(null);
                     if (key.trim()) {
@@ -353,18 +400,18 @@ export const App: React.FC<AppProps> = ({
               )}
             </Box>
           ) : !state.permissionRequest ? (
-            <Box marginTop={1}>
+            <Box marginTop={1} flexShrink={0}>
               <InputPrompt
                 onSubmit={handleSubmit}
                 isDisabled={state.isProcessing}
-                activeAgent={state.agents.length > 0 ? state.agents[0]?.name : AGENTS[selectedAgentIndex]}
+                activeAgent={selectedAgent}
                 activeModel={activeModel}
                 onSwitchAgent={() => setSelectedAgentIndex((i) => (i + 1) % AGENTS.length)}
               />
             </Box>
           ) : null}
 
-          <Box marginTop={1}>
+          <Box marginTop={1} flexShrink={0}>
             <StatusBar
               tokenUsage={state.tokenUsage}
               costUsd={state.costUsd}

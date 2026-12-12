@@ -7,6 +7,8 @@ export interface Message {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  agent?: string;
+  model?: string;
 }
 
 interface MessageListProps {
@@ -22,7 +24,11 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, activeAgent,
   const agentStr = activeAgent || 'code native';
   const getModelDisplayName = (m?: string) => {
     switch (m) {
+      case undefined:
+      case '':
       case 'auto':
+      case 'default':
+        return 'auto';
       case 'gpt-oss-120b':
         return 'GPT-OSS-120B Nvidia';
       case 'gemini-2.5':
@@ -30,19 +36,20 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, activeAgent,
       case 'claude-3.5':
         return 'Claude 3.5 Sonnet';
       default:
-        return m || 'GPT-OSS-120B Nvidia';
+        return m;
     }
   };
-  const modelStr = getModelDisplayName(activeModel);
 
   return (
     <Box flexDirection="column" marginY={theme.spacing.sectionGap}>
       {messages.map((msg) => {
         if (msg.role === 'user') {
+          const msgAgentStr = msg.agent || agentStr;
+          const msgModelStr = getModelDisplayName(msg.model ?? activeModel);
           const lines = msg.content.split('\n');
-          const safeWidth = termWidth - 4; // Buffer for scrollbars
-          const contentWidth = safeWidth - 1; // 1 for the left border char
-          const emptyLine = ' '.repeat(Math.max(0, contentWidth));
+          const safeWidth = Math.max(20, termWidth - 4); // Buffer for scrollbars
+          const contentWidth = Math.max(10, safeWidth - 1); // 1 for the left border char
+          const emptyLine = ' '.repeat(contentWidth);
           return (
             <Box key={msg.id} flexDirection="column" marginBottom={1}>
               <Box flexDirection="row">
@@ -57,7 +64,7 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, activeAgent,
                     const paddedLine = ` ${line}`;
                     const padding = Math.max(0, contentWidth - paddedLine.length);
                     return (
-                      <Text key={i} backgroundColor={theme.colors.surface}>
+                      <Text key={i} backgroundColor={theme.colors.surface} color={theme.colors.text}>
                         {paddedLine + ' '.repeat(padding)}
                       </Text>
                     );
@@ -67,7 +74,7 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, activeAgent,
               </Box>
               <Box marginTop={1}>
                 <Text color={theme.colors.textDim}>
-                  <Text color={theme.colors.primary}>▣</Text> {agentStr} {theme.icons.dot} {modelStr}
+                  <Text color={theme.colors.primary}>▣</Text> {msgAgentStr} {theme.icons.dot} {msgModelStr}
                 </Text>
               </Box>
             </Box>

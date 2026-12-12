@@ -131,6 +131,11 @@ export async function startInteractive(options: InteractiveOptions) {
     });
   };
 
+  const formatAvailableModels = () =>
+    appContext.modelRegistry
+      .list()
+      .map((m) => ({ label: `${m.provider}/${m.id} (${m.costTier})`, value: m.id }));
+
   // Submit handler — called when user types a prompt and presses Enter
   const onSubmitPrompt = (prompt: string, controller: AppController) => {
     tuiController = controller;
@@ -138,6 +143,25 @@ export async function startInteractive(options: InteractiveOptions) {
     if (prompt.startsWith('/')) {
       // Handle slash command
       handleCommand(prompt, appContext).then((output) => {
+        const refreshedModels = formatAvailableModels();
+        controller.setAvailableModels(refreshedModels);
+
+        if (prompt.startsWith('/model ')) {
+          const updatedDefault = appContext.configManager.getDefaultModel();
+          if (updatedDefault) {
+            currentModelName = updatedDefault;
+            appContext.options.model = updatedDefault;
+            controller.setActiveModel(updatedDefault);
+          }
+        } else if (
+          (currentModelName === 'auto' || !appContext.modelRegistry.get(currentModelName)) &&
+          refreshedModels.length > 0
+        ) {
+          const firstModel = refreshedModels[0]!.value;
+          currentModelName = firstModel;
+          controller.setActiveModel(firstModel);
+        }
+
         if (output) {
           controller.addMessage({ id: randomUUID(), role: 'assistant', content: output });
         }
@@ -222,8 +246,13 @@ export async function startInteractive(options: InteractiveOptions) {
   }
 
   // Render the TUI
-  const modelsList = appContext.modelRegistry.list();
-  const availableModels = modelsList.map(m => ({ label: `${m.provider}/${m.id} (${m.costTier})`, value: m.id }));
+  const availableModels = formatAvailableModels();
+
+  const onSelectModel = (modelId: string) => {
+    currentModelName = modelId;
+    appContext.options.model = modelId;
+    void appContext.configManager.setDefaultModel(modelId);
+  };
 
   const onCancelRun = () => {
     if (activeAbortController && !activeAbortController.signal.aborted) {
@@ -264,6 +293,7 @@ export async function startInteractive(options: InteractiveOptions) {
       onSubmitPrompt,
       onPermissionResponse,
       onCancelRun,
+      onSelectModel,
       startTime: new Date(),
       maxContextTokens: appContext.configManager.getConfig().context.maxTokens,
       availableModels,

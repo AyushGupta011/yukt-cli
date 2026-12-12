@@ -37,18 +37,27 @@ export const COMMANDS: Record<string, SlashCommand> = {
   },
 
   '/connect': {
-    description: 'Add a provider API key or ${ENV_VAR} reference (e.g. /connect anthropic ${ANTHROPIC_API_KEY})',
+    description: 'Add a provider API key or ${ENV_VAR} reference (e.g. /connect groq ${GROQ_API_KEY})',
     handler: async (args, context) => {
-      const parts = args.trim().split(' ');
-      if (parts.length < 2) return 'Usage: /connect <provider> <api-key-or-${ENV_VAR}>';
-      const [provider, apiKey] = parts;
+      const parts = args.trim().split(/\s+/).filter(Boolean);
+      const provider = parts[0];
+      const apiKey = parts[1];
+      if (!provider || (provider !== 'ollama' && !apiKey)) {
+        return 'Usage: `/connect <provider> <api-key-or-${ENV_VAR}>` (or `/connect ollama`)';
+      }
+      if (provider === 'ollama' && !apiKey) {
+        const res = await context.connectProvider(provider);
+        return res.message;
+      }
       const { FileCredentialStore, isEnvVarReference } = await import('@yukt/config');
       const credentials = new FileCredentialStore(context.options.configDir);
-      credentials.set(provider!, apiKey!);
-      const warning = isEnvVarReference(apiKey!)
-        ? `Saved env reference ${apiKey} for ${provider} in ${credentials.getFilePath()}.`
-        : `Warning: stored plaintext key for ${provider} at ${credentials.getFilePath()} (mode 0600 on Unix). Prefer env var references like \${${provider!.toUpperCase()}_API_KEY}.`;
-      return `${warning} Restart yukt to connect.`;
+      credentials.set(provider, apiKey!);
+      const credPath = `\`${credentials.getFilePath()}\``;
+      const note = isEnvVarReference(apiKey!)
+        ? `Saved env reference \`${apiKey}\` for ${provider} in ${credPath}.`
+        : `Warning: stored plaintext key for ${provider} at ${credPath} (mode 0600 on Unix). Prefer env var references like \`\${${provider.toUpperCase()}_API_KEY}\`.`;
+      const result = await context.connectProvider(provider, apiKey);
+      return `${note}\n${result.message}`;
     }
   },
 

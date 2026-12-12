@@ -38,6 +38,13 @@ export class BudgetEnforcer {
     }
   }
 
+  /** Resets per-task execution counters (iterations, tool calls, wall clock) for a new prompt while keeping session cost/token totals. */
+  resetRun(): void {
+    this.usage.toolCalls = 0;
+    this.usage.agentIterations = 0;
+    this.usage.startTime = Date.now();
+  }
+
   check(): { exceeded: boolean; limitName?: string; limit?: number; actual?: number; message?: string } {
     if (this.limits.maxToolCalls !== undefined && this.usage.toolCalls > this.limits.maxToolCalls) {
       return { exceeded: true, limitName: 'maxToolCalls', limit: this.limits.maxToolCalls, actual: this.usage.toolCalls, message: `Tool call limit exceeded (${this.usage.toolCalls}/${this.limits.maxToolCalls}).` };

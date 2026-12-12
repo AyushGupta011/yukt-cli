@@ -64,6 +64,20 @@ describe('BudgetEnforcer', () => {
     enforcer.recordToolCall();
     expect(enforcer.check().exceeded).toBe(false);
   });
+
+  it('resets per-run iterations and tool calls without clearing cost/tokens', () => {
+    const enforcer = new BudgetEnforcer({ maxAgentIterations: 2, maxToolCalls: 2, maxCostUsd: 1 });
+    enforcer.recordAgentIteration();
+    enforcer.recordAgentIteration();
+    enforcer.recordToolCall();
+    enforcer.recordCost(0.25);
+    enforcer.resetRun();
+
+    expect(enforcer.check().exceeded).toBe(false);
+    expect(enforcer.getUsage().agentIterations).toBe(0);
+    expect(enforcer.getUsage().toolCalls).toBe(0);
+    expect(enforcer.getUsage().costUsd).toBe(0.25);
+  });
 });
 
 describe('SafetyLayer', () => {

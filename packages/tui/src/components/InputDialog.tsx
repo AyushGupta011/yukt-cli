@@ -20,7 +20,7 @@ export const InputDialog: React.FC<InputDialogProps> = ({ title, placeholder, on
   });
 
   return (
-    <Box flexDirection="column" borderStyle={theme.border.style} borderColor={theme.colors.borderAccent} padding={theme.spacing.containerPadX} width={60}>
+    <Box flexDirection="column" flexShrink={0} borderStyle={theme.border.style} borderColor={theme.colors.borderAccent} padding={theme.spacing.containerPadX} width={60}>
       <Box marginBottom={1}>
         <Text bold color={theme.colors.primary}>{title}</Text>
       </Box>
