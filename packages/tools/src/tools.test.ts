@@ -184,6 +184,29 @@ describe('edit_file and write_file (HIGH-05)', () => {
     expect(res.output).toContain('+const label = "$& $1 $$ $\'";');
   });
 
+  it('edit_file matches LF oldText against CRLF files while preserving CRLF line endings', async () => {
+    const ws = makeTempWorkspace();
+    const filePath = path.join(ws, 'crlf.js');
+    await fsp.writeFile(filePath, 'export function a() {\r\n  return 1;\r\n}\r\n', 'utf8');
+    const ctx = makeContext({ workspaceDir: ws });
+
+    const res = await editFileTool.execute(
+      {
+        path: 'crlf.js',
+        edits: [
+          {
+            oldText: 'export function a() {\n  return 1;\n}',
+            newText: 'export function a() {\n  return 2;\n}',
+          },
+        ],
+      },
+      ctx,
+    );
+
+    expect(res.success).toBe(true);
+    expect(await fsp.readFile(filePath, 'utf8')).toBe('export function a() {\r\n  return 2;\r\n}\r\n');
+  });
+
   it('write_file returns diff/summary, refuses sensitive paths, and respects mustNotExist', async () => {
     const ws = makeTempWorkspace();
     const ctx = makeContext({ workspaceDir: ws });

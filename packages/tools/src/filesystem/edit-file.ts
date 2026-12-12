@@ -92,7 +92,20 @@ export const editFileTool: Tool = {
           };
         }
 
-        const matches = findMatches(content, oldText);
+        let effectiveOld = oldText;
+        let effectiveNew = newText;
+        let matches = findMatches(content, effectiveOld);
+
+        if (matches.length === 0 && content.includes('\r\n') && !oldText.includes('\r\n')) {
+          const crlfOld = oldText.replace(/\n/g, '\r\n');
+          const crlfMatches = findMatches(content, crlfOld);
+          if (crlfMatches.length > 0) {
+            effectiveOld = crlfOld;
+            effectiveNew = newText.replace(/\r?\n/g, '\r\n');
+            matches = crlfMatches;
+          }
+        }
+
         if (matches.length === 0) {
           const hintLine = findClosestLineHint(content, oldText);
           const hintSuffix = hintLine ? ` Similar line found near line ${hintLine}.` : '';
@@ -117,7 +130,7 @@ export const editFileTool: Tool = {
         const matchIdx = matches[0]!.index;
         // Slice concatenation avoids String.prototype.replace special `$` replacement patterns
         content =
-          content.slice(0, matchIdx) + newText + content.slice(matchIdx + oldText.length);
+          content.slice(0, matchIdx) + effectiveNew + content.slice(matchIdx + effectiveOld.length);
       }
 
       await atomicWriteFile(safePath, content);
