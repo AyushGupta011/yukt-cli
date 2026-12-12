@@ -96,7 +96,7 @@ export class WorkspaceSnapshotManager {
   }
 
   private async runGit(args: string[], extraEnv?: Record<string, string>): Promise<string> {
-    const { stdout } = await execFileAsync('git', buildHardenedGitArgs(args), {
+    const { stdout } = await execFileAsync('git', buildHardenedGitArgs(args, this.workspaceDir), {
       cwd: this.workspaceDir,
       env: buildHardenedGitEnv(process.env, extraEnv),
       maxBuffer: 20 * 1024 * 1024,
@@ -361,7 +361,7 @@ export class WorkspaceSnapshotManager {
             // Modified/deleted/type-changed since snapshot -> restore blob from snapshot
             const { stdout } = await execFileAsync(
               'git',
-              buildHardenedGitArgs(['show', `${target.ref}:${relPath}`]),
+              buildHardenedGitArgs(['show', `${target.ref}:${relPath}`], this.workspaceDir),
               {
                 cwd: this.workspaceDir,
                 env: buildHardenedGitEnv(process.env),

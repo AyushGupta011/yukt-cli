@@ -8,7 +8,7 @@ const EmptyInput = z.object({});
 
 async function runGit(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const hardenedArgs = buildHardenedGitArgs(args);
+    const hardenedArgs = buildHardenedGitArgs(args, cwd);
     const proc = spawn('git', hardenedArgs, { cwd, env: buildHardenedGitEnv(process.env) });
     let stdout = '';
     let stderr = '';

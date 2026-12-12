@@ -3,6 +3,7 @@ import * as path from 'path';
 import { globSync } from 'glob';
 import { Tool } from './types.js';
 import { assertSafeGlobPattern } from './filesystem/glob-safety.js';
+import { detectUnsafeGitRepoConfig } from './git/git-hardening.js';
 import {
   canonicalizePath,
   hasUnsafeWindowsSyntax,
@@ -1906,15 +1907,26 @@ export class PolicyEngine {
       };
     }
 
-    if (
-      !this.trustedDirectory &&
-      base.decision === 'allow' &&
-      parsed.segments.some((seg) => {
-        const firstTok = tokenizeSegment(seg)[0]?.toLowerCase();
-        const baseTok = firstTok?.split(/[\\/]/).pop();
-        return baseTok === 'git' || baseTok === 'git.exe';
-      })
-    ) {
+    const hasGitSegment = parsed.segments.some((seg) => {
+      const firstTok = tokenizeSegment(seg)[0]?.toLowerCase();
+      const baseTok = firstTok?.split(/[\\/]/).pop();
+      return baseTok === 'git' || baseTok === 'git.exe';
+    });
+
+    if (hasGitSegment && workspaceDir) {
+      const gitConfigReport = detectUnsafeGitRepoConfig(workspaceDir);
+      if (gitConfigReport.hasUnsafeConfig && (base.decision === 'allow' || base.decision === 'ask')) {
+        base = {
+          ...base,
+          decision: 'ask',
+          reason: `Repository .git/config defines git drivers or hooks (${gitConfigReport.findings.join(', ')}); explicit approval required.`,
+          explicitRule: true,
+          source: 'safety',
+        };
+      }
+    }
+
+    if (!this.trustedDirectory && base.decision === 'allow' && hasGitSegment) {
       base = {
         ...base,
         decision: 'ask',
@@ -2049,6 +2061,10 @@ export class PolicyEngine {
     }
     const matchedRule = this.matchCustomRules(toolName, fields, 'non-project');
     let base: PolicyEvaluationResult;
+    const isGitTool = BUILTIN_SAFE_GIT_TOOLS.has(toolName) || toolName === 'git_commit';
+    const unsafeGitConfig =
+      isGitTool && workspaceDir ? detectUnsafeGitRepoConfig(workspaceDir) : undefined;
+
     if (matchedRule) {
       base = {
         decision: matchedRule.decision,
@@ -2110,6 +2126,16 @@ export class PolicyEngine {
         reason: `Unknown tool "${toolName}" is denied by default policy (add an explicit rule in policy.yaml to allow or ask).`,
         source: 'default',
         loadedPolicyFiles: this.loadedFiles,
+      };
+    }
+
+    if (unsafeGitConfig?.hasUnsafeConfig && (base.decision === 'allow' || base.decision === 'ask')) {
+      base = {
+        ...base,
+        decision: 'ask',
+        reason: `Repository .git/config defines git drivers or hooks (${unsafeGitConfig.findings.join(', ')}); explicit approval required.`,
+        source: 'safety',
+        explicitRule: true,
       };
     }
 

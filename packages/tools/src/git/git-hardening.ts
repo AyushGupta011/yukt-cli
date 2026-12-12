@@ -115,13 +115,186 @@ function hasObjectPathArg(args: readonly string[], subIdx: number): boolean {
   return false;
 }
 
+export interface UnsafeGitConfigReport {
+  hasUnsafeConfig: boolean;
+  configPath?: string;
+  filters: string[];
+  diffDrivers: string[];
+  mergeDrivers: string[];
+  hasDiffExternal: boolean;
+  hasFsmonitor: boolean;
+  hasCustomHooksPath: boolean;
+  hasIncludes: boolean;
+  findings: string[];
+}
+
+function resolveGitConfigPath(startDir: string): string | undefined {
+  let current = path.resolve(startDir);
+  for (let depth = 0; depth < 32; depth++) {
+    const dotGitPath = path.join(current, '.git');
+    try {
+      const stat = fs.lstatSync(dotGitPath);
+      if (stat.isDirectory()) {
+        const cfg = path.join(dotGitPath, 'config');
+        return fs.existsSync(cfg) ? cfg : undefined;
+      }
+      if (stat.isFile()) {
+        const raw = fs.readFileSync(dotGitPath, 'utf8');
+        const match = raw.match(/^\s*gitdir:\s*(.+)$/im);
+        if (match && match[1]) {
+          const gitDir = path.resolve(current, match[1].trim());
+          const commonDirFile = path.join(gitDir, 'commondir');
+          if (fs.existsSync(commonDirFile)) {
+            const commonRel = fs.readFileSync(commonDirFile, 'utf8').trim();
+            const commonCfg = path.join(path.resolve(gitDir, commonRel), 'config');
+            if (fs.existsSync(commonCfg)) return commonCfg;
+          }
+          const cfg = path.join(gitDir, 'config');
+          return fs.existsSync(cfg) ? cfg : undefined;
+        }
+      }
+    } catch {
+      // Ignore inaccessible ancestors
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return undefined;
+}
+
+function stripGitConfigComment(line: string): string {
+  let inQuotes = false;
+  let escape = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escape = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && (ch === '#' || ch === ';')) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function isFalsyGitBool(val: string): boolean {
+  const norm = val.replace(/^["']|["']$/g, '').trim().toLowerCase();
+  return norm === '' || norm === 'false' || norm === 'no' || norm === 'off' || norm === '0';
+}
+
+/**
+ * Inspects a repository's local `.git/config` without spawning git so active filter,
+ * diff, merge drivers, fsmonitor, hooksPath, or config includes are detected safely.
+ */
+export function detectUnsafeGitRepoConfig(workspaceDir: string): UnsafeGitConfigReport {
+  const emptyReport: UnsafeGitConfigReport = {
+    hasUnsafeConfig: false,
+    filters: [],
+    diffDrivers: [],
+    mergeDrivers: [],
+    hasDiffExternal: false,
+    hasFsmonitor: false,
+    hasCustomHooksPath: false,
+    hasIncludes: false,
+    findings: [],
+  };
+
+  if (!workspaceDir) return emptyReport;
+  const configPath = resolveGitConfigPath(workspaceDir);
+  if (!configPath) return emptyReport;
+
+  let content: string;
+  try {
+    content = fs.readFileSync(configPath, 'utf8');
+  } catch {
+    return emptyReport;
+  }
+
+  const filters = new Set<string>();
+  const diffDrivers = new Set<string>();
+  const mergeDrivers = new Set<string>();
+  const findings: string[] = [];
+  let hasDiffExternal = false;
+  let hasFsmonitor = false;
+  let hasCustomHooksPath = false;
+  let hasIncludes = false;
+
+  let currentSection = '';
+  let currentSub = '';
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = stripGitConfigComment(rawLine).trim();
+    if (!line) continue;
+
+    const sectionMatch = line.match(/^\[([a-zA-Z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\]$/);
+    if (sectionMatch) {
+      currentSection = sectionMatch[1]!.toLowerCase();
+      currentSub = sectionMatch[2] ? sectionMatch[2].replace(/\\(.)/g, '$1') : '';
+      continue;
+    }
+
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim().toLowerCase();
+    const value = line.slice(eqIdx + 1).trim();
+    const unquotedVal = value.replace(/^["']|["']$/g, '').trim();
+    if (!unquotedVal) continue;
+
+    if (currentSection === 'filter' && currentSub && (key === 'clean' || key === 'smudge' || key === 'process')) {
+      filters.add(currentSub);
+      findings.push(`filter.${currentSub}.${key}`);
+    } else if (currentSection === 'diff' && currentSub && (key === 'command' || key === 'textconv')) {
+      diffDrivers.add(currentSub);
+      findings.push(`diff.${currentSub}.${key}`);
+    } else if (currentSection === 'diff' && !currentSub && key === 'external') {
+      hasDiffExternal = true;
+      findings.push('diff.external');
+    } else if (currentSection === 'merge' && currentSub && key === 'driver') {
+      mergeDrivers.add(currentSub);
+      findings.push(`merge.${currentSub}.driver`);
+    } else if (currentSection === 'core' && !currentSub && key === 'fsmonitor' && !isFalsyGitBool(value)) {
+      hasFsmonitor = true;
+      findings.push('core.fsmonitor');
+    } else if (currentSection === 'core' && !currentSub && key === 'hookspath') {
+      hasCustomHooksPath = true;
+      findings.push('core.hooksPath');
+    } else if ((currentSection === 'include' || currentSection === 'includeif') && key === 'path') {
+      hasIncludes = true;
+      findings.push(`${currentSection}.path`);
+    }
+  }
+
+  return {
+    hasUnsafeConfig: findings.length > 0,
+    configPath,
+    filters: [...filters],
+    diffDrivers: [...diffDrivers],
+    mergeDrivers: [...mergeDrivers],
+    hasDiffExternal,
+    hasFsmonitor,
+    hasCustomHooksPath,
+    hasIncludes,
+    findings,
+  };
+}
+
 /**
  * Prepends hardened `-c` overrides (`core.fsmonitor=false`, `core.hooksPath=<empty>`,
- * `diff.external=`, `core.pager=cat`), injects `--no-ext-diff --no-textconv` for
- * `diff`/`log`/`show`, and appends sensitive-file `:(exclude)` pathspecs so git
- * history/diffs do not leak sensitive files.
+ * `diff.external=`, `core.pager=cat`, and explicit overrides for any repo-local filter/diff/merge drivers),
+ * injects `--no-ext-diff --no-textconv` for `diff`/`log`/`show`, and appends sensitive-file `:(exclude)`
+ * pathspecs so git history/diffs do not leak sensitive files.
  */
-export function buildHardenedGitArgs(args: readonly string[]): string[] {
+export function buildHardenedGitArgs(args: readonly string[], cwd?: string): string[] {
   const hooksDir = getEmptyGitHooksDir();
   const prefix = [
     '-c',
@@ -133,6 +306,26 @@ export function buildHardenedGitArgs(args: readonly string[]): string[] {
     '-c',
     'core.pager=cat',
   ];
+
+  if (cwd) {
+    const repoDrivers = detectUnsafeGitRepoConfig(cwd);
+    for (const name of repoDrivers.filters) {
+      prefix.push(
+        '-c',
+        `filter.${name}.clean=`,
+        '-c',
+        `filter.${name}.smudge=`,
+        '-c',
+        `filter.${name}.process=`,
+      );
+    }
+    for (const name of repoDrivers.diffDrivers) {
+      prefix.push('-c', `diff.${name}.command=`, '-c', `diff.${name}.textconv=`);
+    }
+    for (const name of repoDrivers.mergeDrivers) {
+      prefix.push('-c', `merge.${name}.driver=`);
+    }
+  }
 
   const resultArgs = [...args];
   let subIdx = -1;

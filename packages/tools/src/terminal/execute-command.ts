@@ -74,7 +74,7 @@ export const executeCommandTool = (policyEngine: PolicyEngine): Tool => ({
       return new Promise((resolve) => {
         const standaloneGitArgs = tryExtractStandaloneGitArgs(command);
         const proc = standaloneGitArgs
-          ? spawn('git', buildHardenedGitArgs(standaloneGitArgs), {
+          ? spawn('git', buildHardenedGitArgs(standaloneGitArgs, safeCwd), {
               shell: false,
               cwd: safeCwd,
               signal: context.signal,

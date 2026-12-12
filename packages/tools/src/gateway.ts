@@ -264,7 +264,9 @@ export class ToolGateway {
             output: '',
             error: tainted
               ? 'Execution blocked/denied: prompt injection was detected in untrusted output and auto-approval is disabled.'
-              : 'Execution denied by user.',
+              : decisionReason
+                ? `Execution denied by user: ${decisionReason}`
+                : 'Execution denied by user.',
             durationMs: Date.now() - startTime,
           };
         }
