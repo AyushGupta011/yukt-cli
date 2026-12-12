@@ -150,7 +150,15 @@ export class WorkspaceSnapshotManager {
       const commitArgs = hasHead
         ? ['commit-tree', treeSha, '-p', 'HEAD', '-m', `yukt snapshot: ${description}`]
         : ['commit-tree', treeSha, '-m', `yukt snapshot: ${description}`];
-      const sha = (await this.runGit(commitArgs, env)).trim();
+      const sha = (
+        await this.runGit(commitArgs, {
+          ...env,
+          GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || 'Yukt Snapshot',
+          GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || 'snapshot@yukt.local',
+          GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME || 'Yukt Snapshot',
+          GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL || 'snapshot@yukt.local',
+        })
+      ).trim();
       await this.runGit(['update-ref', refName, sha]);
       return sha;
     });
