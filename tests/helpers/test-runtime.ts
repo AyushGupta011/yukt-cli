@@ -37,6 +37,8 @@ export interface TestRuntimeOptions {
     maxTokens?: number;
     maxCostUsd?: number;
   };
+  workspaceDir?: string;
+  trustedDirectory?: boolean;
   workspaceFiles?: Record<string, string>;
 }
 
@@ -55,7 +57,8 @@ export interface TestRuntime {
 }
 
 export function createTestRuntime(options: TestRuntimeOptions = {}): TestRuntime {
-  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-test-'));
+  const ownsWorkspace = !options.workspaceDir;
+  const workspaceDir = options.workspaceDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-test-'));
 
   if (options.workspaceFiles) {
     for (const [relPath, content] of Object.entries(options.workspaceFiles)) {
@@ -93,7 +96,7 @@ export function createTestRuntime(options: TestRuntimeOptions = {}): TestRuntime
   );
 
   const fakeModel = new FakeModel(options.fakeModel);
-  const policyEngine = new PolicyEngine();
+  const policyEngine = new PolicyEngine({ trustedDirectory: options.trustedDirectory });
   const toolGateway = new ToolGateway(policyEngine, safety);
   for (const tool of createDefaultTools(policyEngine)) {
     toolGateway.register(tool);
@@ -148,7 +151,9 @@ export function createTestRuntime(options: TestRuntimeOptions = {}): TestRuntime
   };
 
   const cleanup = (): void => {
-    fs.rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    if (ownsWorkspace) {
+      fs.rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
   };
 
   return {

@@ -5,7 +5,7 @@ import { ToolResult } from '@yukt/shared';
 import { resolveSafePath } from '../filesystem/path-security.js';
 import { PolicyEngine, splitCommandSegments } from '../policy-engine.js';
 import { scrubEnv } from '../env-scrubber.js';
-import { buildHardenedGitArgs, buildHardenedGitEnv } from '../git/git-hardening.js';
+import { buildHardenedGitArgs, buildHardenedGitEnv, redactGitOutput } from '../git/git-hardening.js';
 import { executeInDockerSandbox } from './docker-sandbox.js';
 
 function tryExtractStandaloneGitArgs(command: string): string[] | undefined {
@@ -101,10 +101,14 @@ export const executeCommandTool = (policyEngine: PolicyEngine): Tool => ({
         
         proc.on('close', (code) => {
           clearTimeout(timeoutId);
-          const combinedOutput =
+          const rawCombined =
             stdout && stderr
               ? `${stdout.endsWith('\n') ? stdout : `${stdout}\n`}${stderr}`
               : stdout || stderr;
+          const combinedOutput =
+            standaloneGitArgs || /\bgit\b/i.test(command)
+              ? redactGitOutput(rawCombined)
+              : rawCombined;
           resolve({
             success: code === 0,
             output: combinedOutput,

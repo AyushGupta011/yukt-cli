@@ -1,7 +1,9 @@
 import { Tool, ToolContext, PermissionAction, ToolSafetyGuard } from './types.js';
 import { PolicyDecision, PolicyEngine } from './policy-engine.js';
 import { isPrivilegedTool } from './permission-manager.js';
-import { ToolResult } from '@yukt/shared';
+import { SecretDetector, ToolResult } from '@yukt/shared';
+
+const gatewaySecretDetector = new SecretDetector();
 
 const UNTRUSTED_TOOLS = new Set([
   'web_fetch',
@@ -148,6 +150,9 @@ export class ToolGateway {
     if (this.safety) {
       output = output ? this.safety.validateOutput(output) : output;
       error = error ? this.safety.validateOutput(error) : error;
+    } else {
+      output = output ? gatewaySecretDetector.redact(output) : output;
+      error = error ? gatewaySecretDetector.redact(error) : error;
     }
 
     if (untrustedMeta?.wrap && output) {

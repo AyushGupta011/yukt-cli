@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
 import { spawn } from 'child_process';
-import { buildHardenedGitArgs, buildHardenedGitEnv } from './git-hardening.js';
+import { buildHardenedGitArgs, buildHardenedGitEnv, redactGitOutput } from './git-hardening.js';
 
 const EmptyInput = z.object({});
 
@@ -15,8 +15,8 @@ async function runGit(args: string[], cwd: string): Promise<string> {
     proc.stdout.on('data', (d) => stdout += d.toString());
     proc.stderr.on('data', (d) => stderr += d.toString());
     proc.on('close', (code) => {
-      if (code === 0) resolve(stdout);
-      else reject(new Error(stderr || 'Git command failed'));
+      if (code === 0) resolve(redactGitOutput(stdout));
+      else reject(new Error(redactGitOutput(stderr) || 'Git command failed'));
     });
   });
 }
