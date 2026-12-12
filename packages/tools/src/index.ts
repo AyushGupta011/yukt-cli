@@ -17,6 +17,7 @@ export * from './terminal/docker-sandbox.js';
 export * from './web/web-fetch.js';
 export * from './state/todo.js';
 export * from './mcp/mcp-manager.js';
+export * from './git/git-hardening.js';
 export * from './git/git-tools.js';
 
 import { readFileTool } from './filesystem/read-file.js';

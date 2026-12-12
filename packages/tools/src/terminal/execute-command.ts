@@ -3,9 +3,32 @@ import { spawn } from 'child_process';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
 import { resolveSafePath } from '../filesystem/path-security.js';
-import { PolicyEngine } from '../policy-engine.js';
+import { PolicyEngine, splitCommandSegments } from '../policy-engine.js';
 import { scrubEnv } from '../env-scrubber.js';
+import { buildHardenedGitArgs, buildHardenedGitEnv } from '../git/git-hardening.js';
 import { executeInDockerSandbox } from './docker-sandbox.js';
+
+function tryExtractStandaloneGitArgs(command: string): string[] | undefined {
+  const trimmed = command.trim();
+  const parsed = splitCommandSegments(trimmed);
+  if (
+    parsed.segments.length !== 1 ||
+    parsed.hasAmbiguity ||
+    parsed.hasRedirection ||
+    parsed.hasSubshell ||
+    parsed.hasWrapper ||
+    parsed.unclosedQuote
+  ) {
+    return undefined;
+  }
+  const tokens = trimmed.split(/ +/).filter(Boolean);
+  if (tokens.length === 0) return undefined;
+  const cmd = tokens[0]!.toLowerCase();
+  if (cmd !== 'git' && cmd !== 'git.exe') {
+    return undefined;
+  }
+  return tokens.slice(1);
+}
 
 export const ExecuteCommandInput = z.object({
   command: z.string(),
@@ -49,12 +72,22 @@ export const executeCommandTool = (policyEngine: PolicyEngine): Tool => ({
       }
 
       return new Promise((resolve) => {
-        const proc = spawn(command, {
-          shell: true,
-          cwd: safeCwd,
-          signal: context.signal,
-          env: scrubEnv(process.env),
-        });
+        const standaloneGitArgs = tryExtractStandaloneGitArgs(command);
+        const proc = standaloneGitArgs
+          ? spawn('git', buildHardenedGitArgs(standaloneGitArgs), {
+              shell: false,
+              cwd: safeCwd,
+              signal: context.signal,
+              env: buildHardenedGitEnv(process.env),
+            })
+          : spawn(command, {
+              shell: true,
+              cwd: safeCwd,
+              signal: context.signal,
+              env: /\bgit\b/i.test(command)
+                ? buildHardenedGitEnv(process.env)
+                : scrubEnv(process.env),
+            });
         let stdout = '';
         let stderr = '';
         

@@ -141,10 +141,12 @@ export const COMMANDS: Record<string, SlashCommand> = {
       try {
         const { execFile } = await import('child_process');
         const { promisify } = await import('util');
+        const { buildHardenedGitArgs, buildHardenedGitEnv } = await import('@yukt/tools');
         const execFileAsync = promisify(execFile);
         const gitArgs = args.trim().split(/\s+/);
-        const { stdout, stderr } = await execFileAsync('git', gitArgs, {
+        const { stdout, stderr } = await execFileAsync('git', buildHardenedGitArgs(gitArgs), {
           cwd: context.directory,
+          env: buildHardenedGitEnv(process.env),
           encoding: 'utf8',
         });
         return stdout || stderr || '(no output)';

@@ -6,6 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { promisify } from 'util';
 import { getBackupsDir } from '@yukt/config';
+import { buildHardenedGitArgs, buildHardenedGitEnv } from '@yukt/tools';
 import { CheckpointRecord, CheckpointRepository } from '@yukt/storage';
 
 const execFileAsync = promisify(execFile);
@@ -95,9 +96,9 @@ export class WorkspaceSnapshotManager {
   }
 
   private async runGit(args: string[], extraEnv?: Record<string, string>): Promise<string> {
-    const { stdout } = await execFileAsync('git', args, {
+    const { stdout } = await execFileAsync('git', buildHardenedGitArgs(args), {
       cwd: this.workspaceDir,
-      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+      env: buildHardenedGitEnv(process.env, extraEnv),
       maxBuffer: 20 * 1024 * 1024,
     });
     return stdout;
@@ -358,11 +359,16 @@ export class WorkspaceSnapshotManager {
             deletedFiles.push(relPath);
           } else {
             // Modified/deleted/type-changed since snapshot -> restore blob from snapshot
-            const { stdout } = await execFileAsync('git', ['show', `${target.ref}:${relPath}`], {
-              cwd: this.workspaceDir,
-              encoding: 'buffer',
-              maxBuffer: 20 * 1024 * 1024,
-            });
+            const { stdout } = await execFileAsync(
+              'git',
+              buildHardenedGitArgs(['show', `${target.ref}:${relPath}`]),
+              {
+                cwd: this.workspaceDir,
+                env: buildHardenedGitEnv(process.env),
+                encoding: 'buffer',
+                maxBuffer: 20 * 1024 * 1024,
+              },
+            );
             await fsp.mkdir(path.dirname(absPath), { recursive: true });
             await fsp.writeFile(absPath, stdout);
             restoredFiles.push(relPath);

@@ -188,6 +188,8 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     } else {
       projectTrusted = false;
     }
+  } else if (options.trust === true) {
+    projectTrusted = true;
   }
 
   const configManager = await ConfigManager.create(options.configDir);
@@ -351,6 +353,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   const policyEngine = PolicyEngine.fromWorkspace({
     workspaceDir: directory,
     configDir: options.configDir,
+    trustedDirectory: projectTrusted,
   });
   const toolGateway = new ToolGateway(policyEngine, safetyLayer);
   const defaultTools = createDefaultTools(policyEngine);

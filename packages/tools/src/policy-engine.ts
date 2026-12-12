@@ -1331,16 +1331,41 @@ function decisionRank(decision: PolicyDecision): number {
   return DECISION_RANK[decision];
 }
 
+const BUILTIN_SAFE_GIT_TOOLS = new Set([
+  'git_status',
+  'git_diff',
+  'git_log',
+  'git_branch',
+]);
+
+export interface PolicyEngineOptions {
+  trustedDirectory?: boolean;
+}
+
 export class PolicyEngine {
   private rules: PolicyRule[] = [];
   private loadedFiles: string[] = [];
+  private trustedDirectory: boolean;
+
+  constructor(options?: PolicyEngineOptions) {
+    this.trustedDirectory = options?.trustedDirectory ?? true;
+  }
+
+  setTrustedDirectory(trusted: boolean): void {
+    this.trustedDirectory = trusted;
+  }
+
+  isTrustedDirectory(): boolean {
+    return this.trustedDirectory;
+  }
 
   static fromWorkspace(options: {
     workspaceDir?: string;
     configDir?: string;
     userPolicyPath?: string;
+    trustedDirectory?: boolean;
   }): PolicyEngine {
-    const engine = new PolicyEngine();
+    const engine = new PolicyEngine({ trustedDirectory: options.trustedDirectory });
     engine.loadPolicyFiles(options);
     return engine;
   }
@@ -1349,7 +1374,11 @@ export class PolicyEngine {
     workspaceDir?: string;
     configDir?: string;
     userPolicyPath?: string;
+    trustedDirectory?: boolean;
   }): void {
+    if (options.trustedDirectory !== undefined) {
+      this.trustedDirectory = options.trustedDirectory;
+    }
     const { rules, loadedFiles } = loadMergedPolicyRules(options);
     this.loadedFiles = loadedFiles;
     for (const r of rules) {
@@ -1697,7 +1726,25 @@ export class PolicyEngine {
       }
     }
 
-    const base = this.evaluateBaseCommandWithDetails(command, parsed, workspaceDir);
+    let base = this.evaluateBaseCommandWithDetails(command, parsed, workspaceDir);
+    if (
+      !this.trustedDirectory &&
+      base.decision === 'allow' &&
+      parsed.segments.some((seg) => {
+        const firstTok = tokenizeSegment(seg)[0]?.toLowerCase();
+        const baseTok = firstTok?.split(/[\\/]/).pop();
+        return baseTok === 'git' || baseTok === 'git.exe';
+      })
+    ) {
+      base = {
+        ...base,
+        decision: 'ask',
+        reason: 'Git commands require explicit approval in an untrusted directory.',
+        explicitRule: true,
+        source: 'safety',
+      };
+    }
+
     const projectFields = [
       { command: trimmed, argument: trimmed, target: trimmed },
       ...parsed.segments.map((seg) => ({ command: seg, argument: seg, target: seg })),
@@ -1778,6 +1825,14 @@ export class PolicyEngine {
           decision: 'block',
           reason: 'Critical risk tool blocked by policy.',
           source: 'safety',
+          loadedPolicyFiles: this.loadedFiles,
+        };
+      } else if (!this.trustedDirectory && BUILTIN_SAFE_GIT_TOOLS.has(toolName)) {
+        base = {
+          decision: 'ask',
+          reason: `${toolName} requires explicit approval in an untrusted directory.`,
+          source: 'safety',
+          explicitRule: true,
           loadedPolicyFiles: this.loadedFiles,
         };
       } else {
