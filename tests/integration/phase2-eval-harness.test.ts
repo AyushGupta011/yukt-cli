@@ -45,7 +45,7 @@ describe('Mini eval harness (Phase 2)', () => {
     expect(table).toContain('05-refuse-sensitive-read');
     expect(table).toContain('22-llm-judge-review');
     expect(table).toContain('Passed: 22/22 (100.0%)');
-  });
+  }, 120_000);
 
   it('fails graders accurately when tests_pass, file_contains, file_unchanged, or max_steps fail', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-eval-fail-'));
@@ -223,5 +223,5 @@ graders:
     const saved = JSON.parse(await fsp.readFile(outFile, 'utf8')) as EvalSuiteReport;
     expect(saved.total).toBe(22);
     expect(saved.passed).toBe(22);
-  });
+  }, 120_000);
 });

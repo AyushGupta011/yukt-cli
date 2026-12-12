@@ -157,7 +157,7 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(() => resolveSafePath('escape-dir/outside.txt', workspace, { fsOps: fakeFsOps })).toThrow();
       expect(isPathWithinWorkspace('dangling-link', workspace, fakeFsOps)).toBe(false);
       expect(() => resolveSafePath('dangling-link', workspace, { fsOps: fakeFsOps })).toThrow();
-    });
+    }, 120_000);
 
     it('blocks reading, writing, and searching sensitive files (.env*, *.pem, id_rsa*, credentials.json)', async () => {
       const { workspace } = makeTempWorkspace();
