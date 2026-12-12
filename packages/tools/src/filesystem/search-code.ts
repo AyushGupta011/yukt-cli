@@ -6,7 +6,12 @@ import { GitIgnoreFilter } from '@yukt/context';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
 import { assertSafeGlobPattern } from './glob-safety.js';
-import { isPathWithinWorkspace, isSensitiveFile, resolveSafePath } from './path-security.js';
+import {
+  isPathWithinWorkspace,
+  isSensitiveFile,
+  resolveSafePath,
+  SENSITIVE_GLOB_IGNORES,
+} from './path-security.js';
 
 export const SearchCodeInput = z.object({
   query: z.string(),
@@ -16,20 +21,7 @@ export const SearchCodeInput = z.object({
   filePattern: z.string().optional(),
 });
 
-const DEFAULT_IGNORED_GLOBS = [
-  '**/.git/**',
-  '**/node_modules/**',
-  '**/.env',
-  '**/.env.*',
-  '**/*.pem',
-  '**/*.key',
-  '**/id_rsa*',
-  '**/id_ed25519*',
-  '**/credentials.json',
-  '**/.ssh/**',
-  '**/.yukt/**',
-  '**/.aws/**',
-];
+const DEFAULT_IGNORED_GLOBS = [...SENSITIVE_GLOB_IGNORES];
 
 function buildLineMatcher(query: string, caseSensitive: boolean): (line: string) => boolean {
   if (!query) return () => false;

@@ -4,7 +4,12 @@ import { glob } from 'glob';
 import { Tool, ToolContext } from '../types.js';
 import { ToolResult } from '@yukt/shared';
 import { assertSafeGlobPattern } from './glob-safety.js';
-import { isPathWithinWorkspace, isSensitiveFile, resolveSafePath } from './path-security.js';
+import {
+  isPathWithinWorkspace,
+  isSensitiveFile,
+  resolveSafePath,
+  SENSITIVE_GLOB_IGNORES,
+} from './path-security.js';
 
 export const SearchFilesInput = z.object({
   pattern: z.string(),
@@ -34,20 +39,7 @@ export const searchFilesTool: Tool = {
       
       const files = await glob(pattern, {
         cwd: safePath,
-        ignore: [
-          'node_modules/**',
-          '.git/**',
-          '**/.env',
-          '**/.env.*',
-          '**/*.pem',
-          '**/*.key',
-          '**/id_rsa*',
-          '**/id_ed25519*',
-          '**/credentials.json',
-          '**/.ssh/**',
-          '**/.yukt/**',
-          '**/.aws/**',
-        ],
+        ignore: [...SENSITIVE_GLOB_IGNORES],
         nodir: true,
         dot: true,
       });

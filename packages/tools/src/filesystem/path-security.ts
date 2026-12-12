@@ -18,8 +18,10 @@ const DEFAULT_FS_OPS: PathFsOps = {
 const SENSITIVE_BASENAME_PATTERNS: RegExp[] = [
   /^\.env($|\.)/i,
   /\.(pem|key|p12|pfx|jks|keystore)$/i,
-  /^id_(rsa|ed25519|ecdsa|dsa)(\..*)?$/i,
+  /\.tfstate(?:\..*)?$/i,
+  /^id_(?:rsa|ed25519|ecdsa|dsa).*$/i,
   /^credentials\.json$/i,
+  /^service-account.*\.json$/i,
   /^\.?(npmrc|netrc|git-credentials|pypirc)$/i,
 ];
 
@@ -30,6 +32,64 @@ const SENSITIVE_DIR_SEGMENTS = new Set([
   '.gnupg',
   '.kube',
 ]);
+
+const SENSITIVE_SUBPATH_PATTERNS: RegExp[] = [
+  /(?:^|\/)\.docker\/config\.json$/i,
+  /(?:^|\/)\.kube\/config$/i,
+  /(?:^|\/)gh\/hosts\.yml$/i,
+];
+
+export const SENSITIVE_FILE_POLICY = {
+  basenames: [
+    '.env',
+    '.env.*',
+    '.npmrc',
+    '.netrc',
+    '.git-credentials',
+    '.pypirc',
+    'credentials.json',
+    'service-account*.json',
+    'id_rsa*',
+    'id_ed25519*',
+    'id_ecdsa*',
+    'id_dsa*',
+  ],
+  extensions: ['*.pem', '*.key', '*.pfx', '*.p12', '*.jks', '*.keystore', '*.tfstate'],
+  subpaths: ['.docker/config.json', '.kube/config', 'gh/hosts.yml'],
+  directories: ['.aws/**', '.ssh/**', '.yukt/**', '.gnupg/**', '.kube/**'],
+} as const;
+
+export const SENSITIVE_GLOB_IGNORES: readonly string[] = [
+  '**/node_modules/**',
+  '**/.git/**',
+  '**/.env',
+  '**/.env.*',
+  '**/.npmrc',
+  '**/.netrc',
+  '**/.git-credentials',
+  '**/.pypirc',
+  '**/.docker/config.json',
+  '**/.kube/**',
+  '**/.ssh/**',
+  '**/.aws/**',
+  '**/.yukt/**',
+  '**/.gnupg/**',
+  '**/*.pem',
+  '**/*.key',
+  '**/*.pfx',
+  '**/*.p12',
+  '**/*.jks',
+  '**/*.keystore',
+  '**/*.tfstate',
+  '**/*.tfstate.*',
+  '**/id_rsa*',
+  '**/id_ed25519*',
+  '**/id_ecdsa*',
+  '**/id_dsa*',
+  '**/credentials.json',
+  '**/service-account*.json',
+  '**/gh/hosts.yml',
+];
 
 const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 
@@ -212,11 +272,14 @@ export function isSensitiveFile(filePath: string): boolean {
     }
   }
 
+  const cleanedSegments = segments.map((seg, i) => stripAdsAndTrailing(seg, i === 0));
+  const cleanedPath = cleanedSegments.join('/');
+  if (SENSITIVE_SUBPATH_PATTERNS.some((pattern) => pattern.test(cleanedPath))) {
+    return true;
+  }
+
   const homeDir = os.homedir();
   if (homeDir) {
-    const cleanedPath = segments
-      .map((seg, i) => stripAdsAndTrailing(seg, i === 0))
-      .join('/');
     const candidateInput = normalized.startsWith('/') ? `/${cleanedPath}` : cleanedPath;
     const resolvedCandidate = path.resolve(candidateInput || stripExtendedPrefix(filePath));
     for (const dirName of SENSITIVE_DIR_SEGMENTS) {
@@ -224,10 +287,17 @@ export function isSensitiveFile(filePath: string): boolean {
         return true;
       }
     }
-    for (const fileName of ['.npmrc', '.netrc', '.git-credentials']) {
+    for (const relHome of [
+      '.npmrc',
+      '.netrc',
+      '.git-credentials',
+      '.pypirc',
+      path.join('.docker', 'config.json'),
+      path.join('.config', 'gh', 'hosts.yml'),
+    ]) {
       if (
         normalizeForCompare(resolvedCandidate) ===
-        normalizeForCompare(path.join(homeDir, fileName))
+        normalizeForCompare(path.join(homeDir, relHome))
       ) {
         return true;
       }
