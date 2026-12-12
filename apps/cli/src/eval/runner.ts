@@ -441,7 +441,7 @@ async function evaluateGraders(
         continue;
       }
       const before = snapshots.get(grader.path) ?? null;
-      let after: Buffer | null = null;
+      let after: Buffer | null;
       try {
         after = await fsp.readFile(target);
       } catch {
@@ -672,7 +672,7 @@ async function runSingleEvalTrial(
   let providerCalls = 0;
   let toolCalls = 0;
   let status = 'failed';
-  let outputText = '';
+  let outputText: string;
   let costUsd: number | null = 0;
   let costKnown = true;
   let errorMsg: string | undefined;

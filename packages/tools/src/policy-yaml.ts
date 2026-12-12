@@ -45,7 +45,7 @@ export function parsePolicyYaml(rawYaml: string, sourceLabel: string): PolicyFil
     parsed = parseYaml(rawYaml);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Invalid YAML syntax in policy file ${sourceLabel}: ${msg}`);
+    throw new Error(`Invalid YAML syntax in policy file ${sourceLabel}: ${msg}`, { cause: err });
   }
 
   if (parsed === null || parsed === undefined) {

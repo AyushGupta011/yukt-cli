@@ -14,7 +14,7 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "clean": "rimraf dist"
+    "clean": "node ../../scripts/clean.mjs dist"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -27,8 +27,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.12.12",
-    "rimraf": "^5.0.7",
-    "tsup": "^8.1.0",
+    "tsup": "^8.5.1",
     "typescript": "^5.4.5"
   }
 }

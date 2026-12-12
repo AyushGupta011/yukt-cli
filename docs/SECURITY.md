@@ -54,11 +54,12 @@ Yukt supports two ways to authenticate against LLM providers:
 
 ---
 
-## Dependency Audit Status (`pnpm audit --prod`)
+## Dependency Audit Status (`pnpm audit --prod` and `pnpm audit`)
 
-Running `pnpm audit --prod` currently reports **0 known vulnerabilities** across all production dependencies.
+- Running `pnpm audit --prod` reports **0 known vulnerabilities in production dependencies**.
+- Running full `pnpm audit` (including development dependencies) also reports **0 known vulnerabilities found** (down from 32 dev advisories after upgrading `vitest@^4.1.12` / `vite@8.4.2`, `eslint@^10.17.0` + `typescript-eslint@^8.75.0`, removing `rimraf` in favor of `scripts/clean.mjs`, and setting `pnpm-workspace.yaml` overrides for `source-map-js >=1.2.2`, `esbuild >=0.28.1`, and `vite >=6.4.4`).
 
-All 13 advisories identified prior to release hardening were closed by upgrading direct floors, pruning unused dependencies, upgrading `glob` to `^15.0.3`, adding `pnpm-workspace.yaml` overrides (`cross-spawn >=7.1.1`, `ws >=8.23.2`), and migrating from Zod 3 + `zod-to-json-schema` to Zod `^4.6.6` (`4.6.7`) with native `z.toJSONSchema`:
+All 13 production advisories identified prior to release hardening were closed by upgrading direct floors, pruning unused dependencies, upgrading `glob` to `^15.0.3`, adding `pnpm-workspace.yaml` overrides (`cross-spawn >=7.1.1`, `ws >=8.23.2`), and migrating from Zod 3 + `zod-to-json-schema` to Zod `^4.6.6` (`4.6.7`) with native `z.toJSONSchema`:
 
 | Package | Advisory ID(s) | Previous Severity | Resolution |
 | :--- | :--- | :--- | :--- |
@@ -70,5 +71,5 @@ All 13 advisories identified prior to release hardening were closed by upgrading
 | `minimatch` | `GHSA-g3hv-75wg-m249`, `GHSA-c859-jr93-m5j4` | Moderate / Moderate | Upgraded `glob@^15.0.3` (`minimatch@^11.0.12`) |
 | `fast-copy` (`pino-pretty`) | `GHSA-jggr-w7fw-pc2j` | Moderate | Removed unused `pino-pretty` from `@yukt/shared` |
 
-GitHub Actions CI enforces `pnpm audit --prod --audit-level=high` as a blocking step (without `continue-on-error`).
+GitHub Actions CI enforces `pnpm audit --prod --audit-level=high` as a blocking step (without `continue-on-error`), alongside a weekly non-blocking full `pnpm audit` issue-reporting workflow (`.github/workflows/security-audit.yml`) and Dependabot (`.github/dependabot.yml`).
 

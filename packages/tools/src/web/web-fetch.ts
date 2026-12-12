@@ -185,7 +185,7 @@ export async function validateSafePublicUrl(
     records = await lookup(hostname);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`DNS resolution failed for "${hostname}": ${msg}`);
+    throw new Error(`DNS resolution failed for "${hostname}": ${msg}`, { cause: err });
   }
 
   if (!records || records.length === 0) {

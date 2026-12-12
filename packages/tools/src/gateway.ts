@@ -59,9 +59,8 @@ function truncateUtf8ToMaxBytes(text: string, maxBytes: number): string {
   if (totalBytes <= maxBytes) return text;
 
   // Iteratively fit prefix + "\n[truncated N bytes]" within maxBytes
-  let keptBytes = 0;
   const fullPrefix = sliceUtf8ByBytes(text, maxBytes);
-  keptBytes = Buffer.byteLength(fullPrefix, 'utf8');
+  const keptBytes = Buffer.byteLength(fullPrefix, 'utf8');
   let omittedBytes = Math.max(0, totalBytes - keptBytes);
   let marker = `\n[truncated ${omittedBytes} bytes]`;
   const markerBytes = Buffer.byteLength(marker, 'utf8');

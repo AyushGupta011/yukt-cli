@@ -14,9 +14,14 @@ on:
         required: false
         default: ''
 
+permissions:
+  contents: read
+
 jobs:
   nightly-eval:
     name: Nightly Eval (Real Provider when configured)
+    # Run only on scheduled runs or manual dispatches targeting the main branch (never PRs from forks)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     steps:

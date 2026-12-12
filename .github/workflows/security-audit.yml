@@ -1,0 +1,79 @@
+name: Weekly Full Dependency Audit
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  full-audit:
+    name: Weekly pnpm audit (prod + dev)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Run full pnpm audit (non-blocking)
+        id: audit
+        run: |
+          set +e
+          pnpm audit --json > full-audit.json
+          AUDIT_EXIT=$?
+          pnpm audit > full-audit.txt 2>&1
+          echo "exit_code=$AUDIT_EXIT" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update issue when vulnerabilities are detected
+        if: steps.audit.outputs.exit_code != '0'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const summary = fs.readFileSync('full-audit.txt', 'utf8').slice(0, 60000);
+            const title = 'Security Advisory Report: weekly pnpm audit';
+            const body = [
+              'Weekly `pnpm audit` detected dependency advisories.',
+              '',
+              `<details><summary>Full pnpm audit output</summary>\n\n\`\`\`\n${summary}\n\`\`\`\n</details>`,
+            ].join('\n');
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              creator: 'github-actions[bot]',
+            });
+            const existing = issues.data.find((i) => i.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['security'],
+              });
+            }

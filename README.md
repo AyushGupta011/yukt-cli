@@ -116,7 +116,7 @@ Yukt defaults to **`ask`** (or explicit interactive approval depending on `--mod
 
 **Cost & Step Budget Granularity:** Step/iteration budgets (`maxSteps`) check before every provider request, ensuring zero additional LLM requests occur once the limit is reached. Dollar budgets (`maxCostUsd`) are enforced before each model request and evaluated immediately after token usage for a turn arrives, so final session cost may slightly exceed `maxCostUsd` by at most one in-flight completion turn before halting with status `budget_exceeded`.
 
-Read the complete threat model, dependency audit status, and credential storage tradeoffs in [docs/SECURITY.md](./docs/SECURITY.md), and the resolved Phase 0 audit in [docs/AUDIT.md](./docs/AUDIT.md).
+Read the complete threat model, dependency audit status (**0 known vulnerabilities in production dependencies**; **0 known vulnerabilities** in full dev+prod `pnpm audit`), and credential storage tradeoffs in [docs/SECURITY.md](./docs/SECURITY.md), and the resolved Phase 0 audit in [docs/AUDIT.md](./docs/AUDIT.md).
 
 ---
 
