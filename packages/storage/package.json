@@ -24,6 +24,6 @@
   "dependencies": {
     "@yukt/shared": "workspace:*",
     "@yukt/config": "workspace:*",
-    "better-sqlite3": "^11.1.2"
+    "better-sqlite3": "^13.2.0"
   }
 }
