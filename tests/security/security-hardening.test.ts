@@ -346,10 +346,13 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(policy.evaluateCommand('echo x > ../outside.txt', workspace)).toBe('deny');
       expect(policy.evaluateCommand('ls > out.txt', workspace)).toBe('ask');
 
-      // Quoted separators must NOT split
+      // Quoted separators must NOT split, and strict no-metacharacter allowlist keeps quoted args as ask
       const parsedQuoted = splitCommandSegments('echo "a;b"');
       expect(parsedQuoted.segments).toEqual(['echo "a;b"']);
-      expect(policy.evaluateCommand('git log -n 1 --grep="a;b"', workspace)).toBe('allow');
+      const parsedGitGrep = splitCommandSegments('git log -n 1 --grep="a;b"');
+      expect(parsedGitGrep.segments).toEqual(['git log -n 1 --grep="a;b"']);
+      expect(policy.evaluateCommand('git log -n 1 --grep="a;b"', workspace)).toBe('ask');
+      expect(policy.evaluateCommand('git log -n 1 --oneline', workspace)).toBe('allow');
     });
 
     it('does not falsely block `git add .` via substring match', () => {

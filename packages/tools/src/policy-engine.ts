@@ -1,5 +1,14 @@
+import * as os from 'os';
+import * as path from 'path';
+import { globSync } from 'glob';
 import { Tool } from './types.js';
-import { isPathWithinWorkspace, isSensitiveFile } from './filesystem/path-security.js';
+import { assertSafeGlobPattern } from './filesystem/glob-safety.js';
+import {
+  canonicalizePath,
+  hasUnsafeWindowsSyntax,
+  isPathWithinWorkspace,
+  isSensitiveFile,
+} from './filesystem/path-security.js';
 import {
   LoadedPolicyRule,
   loadMergedPolicyRules,
@@ -63,6 +72,8 @@ export interface ParsedCommand {
   hasRedirection: boolean;
   redirectionTargets: string[];
   unclosedQuote: boolean;
+  hasAmbiguity: boolean;
+  ambiguityReasons: string[];
 }
 
 const CRITICAL_COMMAND_PATTERNS: { pattern: RegExp; reason: string }[] = [
@@ -206,17 +217,41 @@ function extractRedirectionTargets(segment: string): string[] {
 /**
  * Splits a shell command string into individual command segments across `;`, `&&`, `||`, `|`, `&`,
  * newlines, and extracts nested subshell (`$(...)`, backticks) and shell-wrapper inner commands.
+ * Quote-aware and escape-aware across POSIX sh, cmd.exe, and PowerShell; marks any ambiguity
+ * (unbalanced quotes, backticks, `$(`, `${`, `<(`, here-docs/here-strings, carets, newlines/CR,
+ * single `&`, backslash-quote escapes, line continuations).
  */
-export function splitCommandSegments(command: string): ParsedCommand {
+export function splitCommandSegments(command: string, depth = 0): ParsedCommand {
+  if (depth > 8) {
+    return {
+      segments: [command.trim()].filter(Boolean),
+      hasSubshell: false,
+      hasWrapper: false,
+      hasRedirection: false,
+      redirectionTargets: [],
+      unclosedQuote: false,
+      hasAmbiguity: true,
+      ambiguityReasons: ['nesting-depth-exceeded'],
+    };
+  }
+
   const rawSegments: string[] = [];
   const nestedCommands: string[] = [];
   const redirectionTargets: string[] = [];
+  const ambiguitySet = new Set<string>();
   let current = '';
   let quote: "'" | '"' | null = null;
   let escape = false;
   let hasSubshell = false;
   let hasWrapper = false;
   let hasRedirection = false;
+  let unclosedQuote = false;
+
+  const pushSegment = () => {
+    const trimmedSeg = current.trim();
+    if (trimmedSeg) rawSegments.push(trimmedSeg);
+    current = '';
+  };
 
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
@@ -228,31 +263,75 @@ export function splitCommandSegments(command: string): ParsedCommand {
       continue;
     }
 
+    // Detect control chars or tabs outside spaces
+    if (ch === '\0' || ch === '\t') {
+      ambiguitySet.add('control-or-tab');
+    }
+
+    // PowerShell here-strings: @"..."@ or @'...'@
+    if (quote === null && ch === '@' && (next === '"' || next === "'")) {
+      const closingToken = `${next}@`;
+      hasSubshell = false;
+      ambiguitySet.add('powershell-here-string');
+      const endIdx = command.indexOf(closingToken, i + 2);
+      if (endIdx === -1) {
+        unclosedQuote = true;
+        current += command.slice(i);
+        break;
+      }
+      current += command.slice(i, endIdx + 2);
+      i = endIdx + 1;
+      continue;
+    }
+
+    // Line continuations across POSIX (\), cmd (^), PowerShell (`) before \r?\n
+    if (quote !== "'" && (ch === '\\' || ch === '^' || ch === '`')) {
+      const isCrlfCont = next === '\r' && command[i + 2] === '\n';
+      const isLfCont = next === '\n' || next === '\r';
+      if (isCrlfCont || isLfCont) {
+        if (ch === '^') ambiguitySet.add('cmd-caret');
+        if (ch === '`') ambiguitySet.add('backtick');
+        ambiguitySet.add('line-continuation');
+        ambiguitySet.add('newline');
+        // Split across shells so cmd/powershell newline execution never hides second line
+        pushSegment();
+        i += isCrlfCont ? 2 : 1;
+        continue;
+      }
+    }
+
+    // Backslash escape before quotes or backslash outside single quotes (differs sh vs cmd.exe)
     if (ch === '\\' && quote !== "'" && (next === '"' || next === "'" || next === '\\')) {
+      ambiguitySet.add('backslash-quote-escape');
       escape = true;
       current += ch;
       continue;
     }
 
     if (quote === "'") {
+      if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '\r') {
+        // cmd.exe does NOT treat '...' as quotes, so cross-shell behavior differs
+        ambiguitySet.add('single-quote-cross-shell');
+      }
+      if (ch === '\n' || ch === '\r') {
+        ambiguitySet.add('newline');
+      }
       if (ch === "'") quote = null;
       current += ch;
       continue;
     }
 
-    // Backticks execute even inside double quotes
+    // Backticks: command substitution in POSIX sh, escape char in PowerShell
     if (ch === '`') {
       hasSubshell = true;
+      ambiguitySet.add('backtick');
       const end = command.indexOf('`', i + 1);
       if (end === -1) {
-        return {
-          segments: [command.trim()].filter(Boolean),
-          hasSubshell: true,
-          hasWrapper,
-          hasRedirection,
-          redirectionTargets,
-          unclosedQuote: true,
-        };
+        unclosedQuote = true;
+        ambiguitySet.add('unclosed-backtick');
+        // Do NOT stop scanning on unclosed backtick; PowerShell uses ` as single-char escape
+        current += ch;
+        continue;
       }
       nestedCommands.push(command.slice(i + 1, end));
       current += command.slice(i, end + 1);
@@ -263,22 +342,19 @@ export function splitCommandSegments(command: string): ParsedCommand {
     // $(...) executes even inside double quotes
     if (ch === '$' && next === '(') {
       hasSubshell = true;
-      let depth = 1;
+      ambiguitySet.add('subshell-dollar-paren');
+      let parenDepth = 1;
       let j = i + 2;
-      while (j < command.length && depth > 0) {
-        if (command[j] === '(') depth++;
-        else if (command[j] === ')') depth--;
+      while (j < command.length && parenDepth > 0) {
+        if (command[j] === '(') parenDepth++;
+        else if (command[j] === ')') parenDepth--;
         j++;
       }
-      if (depth !== 0) {
-        return {
-          segments: [command.trim()].filter(Boolean),
-          hasSubshell: true,
-          hasWrapper,
-          hasRedirection,
-          redirectionTargets,
-          unclosedQuote: true,
-        };
+      if (parenDepth !== 0) {
+        unclosedQuote = true;
+        ambiguitySet.add('unbalanced-subshell');
+        current += ch;
+        continue;
       }
       nestedCommands.push(command.slice(i + 2, j - 1));
       current += command.slice(i, j);
@@ -286,7 +362,20 @@ export function splitCommandSegments(command: string): ParsedCommand {
       continue;
     }
 
+    // ${...} parameter expansion even inside double quotes
+    if (ch === '$' && next === '{') {
+      hasSubshell = true;
+      ambiguitySet.add('parameter-expansion');
+    }
+
+    if (ch === '^') {
+      ambiguitySet.add('cmd-caret');
+    }
+
     if (quote === '"') {
+      if (ch === '\n' || ch === '\r') {
+        ambiguitySet.add('newline');
+      }
       if (ch === '"') quote = null;
       current += ch;
       continue;
@@ -300,34 +389,54 @@ export function splitCommandSegments(command: string): ParsedCommand {
 
     if ((ch === '<' || ch === '>') && next === '(') {
       hasSubshell = true;
+      ambiguitySet.add('process-substitution');
+    }
+
+    if (ch === '<' && next === '<') {
+      hasRedirection = true;
+      ambiguitySet.add('here-doc');
     }
 
     if (ch === '>') {
       hasRedirection = true;
     }
 
-    if (ch === ';' || ch === '\n' || ch === '\r') {
-      if (current.trim()) rawSegments.push(current.trim());
-      current = '';
+    if (ch === ';') {
+      pushSegment();
       continue;
     }
+
+    if (ch === '\n' || ch === '\r') {
+      ambiguitySet.add('newline');
+      pushSegment();
+      continue;
+    }
+
     if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-      if (current.trim()) rawSegments.push(current.trim());
-      current = '';
+      pushSegment();
       i++;
       continue;
     }
-    if (ch === '|' || ch === '&') {
-      if (current.trim()) rawSegments.push(current.trim());
-      current = '';
+
+    if (ch === '|') {
+      pushSegment();
+      continue;
+    }
+
+    if (ch === '&') {
+      ambiguitySet.add('single-ampersand');
+      pushSegment();
       continue;
     }
 
     current += ch;
   }
 
-  if (current.trim()) {
-    rawSegments.push(current.trim());
+  pushSegment();
+
+  if (quote !== null) {
+    unclosedQuote = true;
+    ambiguitySet.add('unbalanced-quote');
   }
 
   const segments: string[] = [...rawSegments];
@@ -336,6 +445,7 @@ export function splitCommandSegments(command: string): ParsedCommand {
     const wrapped = extractWrappedInnerCommand(seg);
     if (wrapped.isWrapper) {
       hasWrapper = true;
+      ambiguitySet.add('shell-wrapper');
       if (wrapped.inner) {
         nestedCommands.push(wrapped.inner);
       }
@@ -343,21 +453,15 @@ export function splitCommandSegments(command: string): ParsedCommand {
   }
 
   for (const nested of nestedCommands) {
-    const parsedNested = splitCommandSegments(nested);
+    const parsedNested = splitCommandSegments(nested, depth + 1);
     segments.push(...parsedNested.segments);
     redirectionTargets.push(...parsedNested.redirectionTargets);
     if (parsedNested.hasRedirection) hasRedirection = true;
     if (parsedNested.hasWrapper) hasWrapper = true;
     if (parsedNested.hasSubshell) hasSubshell = true;
-    if (parsedNested.unclosedQuote) {
-      return {
-        segments,
-        hasSubshell,
-        hasWrapper,
-        hasRedirection,
-        redirectionTargets,
-        unclosedQuote: true,
-      };
+    if (parsedNested.unclosedQuote) unclosedQuote = true;
+    for (const reason of parsedNested.ambiguityReasons) {
+      ambiguitySet.add(reason);
     }
   }
 
@@ -367,7 +471,9 @@ export function splitCommandSegments(command: string): ParsedCommand {
     hasWrapper,
     hasRedirection,
     redirectionTargets,
-    unclosedQuote: quote !== null,
+    unclosedQuote,
+    hasAmbiguity: ambiguitySet.size > 0 || unclosedQuote || hasSubshell || hasWrapper,
+    ambiguityReasons: Array.from(ambiguitySet),
   };
 }
 
@@ -380,48 +486,363 @@ export function matchCriticalCommand(segment: string): string | undefined {
   return undefined;
 }
 
-function isOutsideWorkspacePathArg(arg: string, workspaceDir?: string): boolean {
-  if (workspaceDir) {
-    return !isPathWithinWorkspace(arg, workspaceDir);
-  }
-  return (
-    arg.startsWith('/') ||
-    arg.startsWith('\\') ||
-    arg.startsWith('~') ||
-    arg.includes('..') ||
-    /^[a-zA-Z]:/.test(arg)
-  );
+const CANONICAL_SENSITIVE_PROBE_FILES = [
+  '.env',
+  '.env.local',
+  '.env.production',
+  '.env.development',
+  '.env.test',
+  'credentials.json',
+  'id_rsa',
+  'id_rsa.pub',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+  'server.pem',
+  'private.key',
+  'cert.p12',
+  'cert.pfx',
+  'keystore.jks',
+  '.npmrc',
+  '.netrc',
+  '.git-credentials',
+  '.pypirc',
+  '.ssh/id_rsa',
+  '.aws/credentials',
+  '.yukt/credentials.json',
+];
+
+function stripQuotesAndShellEscapes(raw: string): string[] {
+  const variants = new Set<string>();
+  // 1) Strip single/double quotes (handling .e""nv / .e''nv), PowerShell here-string markers & whitespace wrappers
+  const withoutHereMarkers = raw.replace(/^@["']|["']@$/g, '').trim();
+  const unquoted = withoutHereMarkers.replace(/["']/g, '');
+  variants.add(unquoted);
+
+  // 2) Strip cmd.exe carets (^x -> x, ^^ -> ^) and PowerShell backticks (`x -> x)
+  const noCaret = unquoted.replace(/\^(.?)/gs, '$1');
+  const noBacktick = unquoted.replace(/`(.?)/gs, '$1');
+  const noCaretOrBacktick = noCaret.replace(/`(.?)/gs, '$1');
+  variants.add(noCaret);
+  variants.add(noBacktick);
+  variants.add(noCaretOrBacktick);
+
+  // 3) POSIX backslash unescaping for obfuscation like .e\nv -> .env or \~\/.ssh
+  const posixUnescaped = noCaretOrBacktick.replace(/\\(.)/gs, '$1');
+  variants.add(posixUnescaped);
+
+  return Array.from(variants).filter(Boolean);
 }
 
-function segmentReferencesSensitiveFile(segment: string): boolean {
-  const tokens = tokenizeSegment(segment);
-  for (let i = 1; i < tokens.length; i++) {
-    const tok = tokens[i]!;
-    if (tok === '--') continue;
-    if (tok.startsWith('-')) {
-      const eqIdx = tok.indexOf('=');
-      if (eqIdx > 0 && isSensitiveFile(tok.slice(eqIdx + 1))) {
-        return true;
+function lookupEnvCaseInsensitive(name: string): string | undefined {
+  if (Object.prototype.hasOwnProperty.call(process.env, name) && process.env[name] !== undefined) {
+    return process.env[name];
+  }
+  const upper = name.toUpperCase();
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toUpperCase() === upper && v !== undefined) {
+      return v;
+    }
+  }
+  if (upper === 'HOME' || upper === 'USERPROFILE') {
+    return os.homedir() || undefined;
+  }
+  return undefined;
+}
+
+function expandEnvAndTilde(input: string): { expanded: string; hasUnresolvedVar: boolean } {
+  let hasUnresolvedVar = false;
+
+  const replaceLookup = (name: string, original: string): string => {
+    const val = lookupEnvCaseInsensitive(name);
+    if (val !== undefined) return val;
+    hasUnresolvedVar = true;
+    return original;
+  };
+
+  let out = input
+    // PowerShell ${env:VAR} and $env:VAR
+    .replace(/\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/gi, (m, name: string) => replaceLookup(name, m))
+    .replace(/\$env:([A-Za-z_][A-Za-z0-9_]*)/gi, (m, name: string) => replaceLookup(name, m))
+    // cmd.exe %VAR%
+    .replace(/%([A-Za-z_][A-Za-z0-9_]*)%/g, (m, name: string) => replaceLookup(name, m))
+    // POSIX ${VAR} and $VAR
+    .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, name: string) => replaceLookup(name, m))
+    .replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, name: string) => replaceLookup(name, m));
+
+  // Leading tilde expansion: ~, ~/..., ~\...
+  if (out === '~' || out.startsWith('~/') || out.startsWith('~\\')) {
+    const home = os.homedir();
+    if (home) {
+      out = out === '~' ? home : path.join(home, out.slice(2));
+    }
+  }
+
+  return { expanded: out, hasUnresolvedVar };
+}
+
+function hasGlobWildcard(arg: string): boolean {
+  return /[*?[\]]/.test(arg);
+}
+
+function globPatternToRegex(globPat: string): RegExp | undefined {
+  let regexStr = '^';
+  for (let i = 0; i < globPat.length; i++) {
+    const ch = globPat[i]!;
+    if (ch === '*') {
+      if (globPat[i + 1] === '*') {
+        regexStr += '.*';
+        i++;
+      } else {
+        regexStr += '[^/]*';
       }
       continue;
     }
-    if (isSensitiveFile(tok)) {
+    if (ch === '?') {
+      regexStr += '[^/]';
+      continue;
+    }
+    if (ch === '[') {
+      const close = globPat.indexOf(']', i + 1);
+      if (close > i + 1) {
+        const inner = globPat.slice(i + 1, close).replace(/^\^?/, (m) => (m === '!' ? '^' : m));
+        regexStr += `[${inner}]`;
+        i = close;
+        continue;
+      }
+    }
+    regexStr += ch.replace(/[.+^${}()|\\[\]]/g, '\\$&');
+  }
+  regexStr += '$';
+  try {
+    return new RegExp(regexStr, 'i');
+  } catch {
+    return undefined;
+  }
+}
+
+function wildcardMatchesSensitiveOrEscapes(pattern: string, workspaceDir?: string): boolean {
+  const norm = pattern
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .split(':')[0]
+    ?.replace(/[. ]+$/, '') ?? pattern;
+
+  if (
+    norm.startsWith('/') ||
+    norm.startsWith('~') ||
+    /(?:^|\/)\.\.(?:\/|$)/.test(norm) ||
+    /^[a-zA-Z]:/.test(norm)
+  ) {
+    return true;
+  }
+
+  // Reject glob patterns exceeding safe bounds fail-closed
+  try {
+    assertSafeGlobPattern(norm);
+  } catch {
+    return true;
+  }
+
+  // 1) Check canonical sensitive filenames/subpaths even when workspace doesn't contain them on disk
+  const re = globPatternToRegex(norm);
+  const basenameOnly = norm.includes('/') ? undefined : norm;
+  const baseRe = basenameOnly ? globPatternToRegex(basenameOnly) : undefined;
+  for (const probe of CANONICAL_SENSITIVE_PROBE_FILES) {
+    if (re?.test(probe)) return true;
+    const probeBase = probe.split('/').pop() ?? probe;
+    if (baseRe?.test(probeBase)) return true;
+  }
+
+  // 2) Expand against workspace if available; EVERY matched entry must pass sensitive & workspace checks
+  if (workspaceDir) {
+    try {
+      const canonicalWs = canonicalizePath(workspaceDir);
+      const matches = globSync(norm, {
+        cwd: canonicalWs,
+        dot: true,
+        nodir: false,
+        follow: false,
+        ignore: ['**/node_modules/**', '**/.git/**'],
+      });
+      for (const relMatch of matches) {
+        if (isSensitiveFile(relMatch) || !isPathWithinWorkspace(relMatch, canonicalWs)) {
+          return true;
+        }
+      }
+    } catch {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+interface ResolvedCommandArg {
+  candidates: string[];
+  hasUnresolvedVar: boolean;
+  hasWildcard: boolean;
+}
+
+function resolveCommandArg(rawArg: string): ResolvedCommandArg {
+  const unescapedVariants = stripQuotesAndShellEscapes(rawArg);
+  const candidateSet = new Set<string>();
+  let hasUnresolvedVar = false;
+  let hasWildcard = false;
+
+  for (const variant of unescapedVariants) {
+    // Handle multi-line tokens (e.g., here-string "@ \n.env\n"@) by testing both whole and non-empty lines
+    const pieces = /[\r\n]/.test(variant)
+      ? [variant, ...variant.split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean)]
+      : [variant];
+
+    for (const piece of pieces) {
+      const { expanded, hasUnresolvedVar: unresolved } = expandEnvAndTilde(piece);
+      if (unresolved) hasUnresolvedVar = true;
+      if (hasGlobWildcard(piece) || hasGlobWildcard(expanded)) hasWildcard = true;
+
+      candidateSet.add(piece);
+      candidateSet.add(expanded);
+
+      // Re-run quote/escape stripping post-expansion and also keep ./ and .\ normalized forms
+      for (const clean of [expanded, expanded.replace(/^(?:\.[\\/])+/, '')]) {
+        if (clean) {
+          candidateSet.add(clean);
+          const posUnesc = clean.replace(/\\(.)/g, '$1');
+          candidateSet.add(posUnesc);
+        }
+      }
+    }
+  }
+
+  return {
+    candidates: Array.from(candidateSet),
+    hasUnresolvedVar,
+    hasWildcard,
+  };
+}
+
+function isOutsideWorkspacePathArg(arg: string, workspaceDir?: string): boolean {
+  const { candidates } = resolveCommandArg(arg);
+  for (const cand of candidates) {
+    if (hasUnsafeWindowsSyntax(cand)) {
+      return true;
+    }
+    if (workspaceDir) {
+      // Only enforce POSIX-unescaped outside check on Windows if it starts with / or ~ or ..
+      if (!isPathWithinWorkspace(cand, workspaceDir)) {
+        return true;
+      }
+    } else if (
+      cand.startsWith('/') ||
+      cand.startsWith('\\') ||
+      cand.startsWith('~') ||
+      /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(cand) ||
+      cand.includes('..') ||
+      /^[a-zA-Z]:/.test(cand)
+    ) {
       return true;
     }
   }
   return false;
 }
 
-function isReadOnlySegmentAllowed(segment: string, workspaceDir?: string): PolicyDecision {
-  const tokens = tokenizeSegment(segment);
-  if (tokens.length === 0) return 'ask';
+function isArgSensitive(arg: string, workspaceDir?: string): boolean {
+  const resolved = resolveCommandArg(arg);
+  for (const cand of resolved.candidates) {
+    if (isSensitiveFile(cand)) {
+      return true;
+    }
+    if (workspaceDir && !hasUnsafeWindowsSyntax(cand) && isPathWithinWorkspace(cand, workspaceDir)) {
+      try {
+        const canonical = canonicalizePath(path.resolve(workspaceDir, cand));
+        if (isSensitiveFile(canonical)) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+    }
+  }
+  if (resolved.hasWildcard) {
+    for (const cand of resolved.candidates) {
+      if (hasGlobWildcard(cand) && wildcardMatchesSensitiveOrEscapes(cand, workspaceDir)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function extractRawWhitespaceArgs(segment: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        parts.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+function segmentReferencesSensitiveFile(segment: string, workspaceDir?: string): boolean {
+  // Inspect both unquoted tokenized args AND raw args (preserving carets/quotes/backticks before stripping)
+  const tokenized = tokenizeSegment(segment);
+  const rawTokens = extractRawWhitespaceArgs(segment);
+  const allArgs = [...tokenized.slice(1), ...rawTokens.slice(1)];
+
+  for (const tok of allArgs) {
+    if (tok === '--') continue;
+    if (tok.startsWith('-')) {
+      const eqIdx = tok.indexOf('=');
+      if (eqIdx > 0 && isArgSensitive(tok.slice(eqIdx + 1), workspaceDir)) {
+        return true;
+      }
+      continue;
+    }
+    if (isArgSensitive(tok, workspaceDir)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Strict safe token character class for auto-ALLOW (Rule 1b):
+// zero shell metacharacters, zero backslashes, zero quotes, zero wildcards, zero expansions
+const STRICT_SAFE_TOKEN_RE = /^[a-zA-Z0-9._/-]+$/;
+const STRICT_SPACES_ONLY_RE = /^[a-zA-Z0-9._/ -]+$/;
+
+function checkStrictReadOnlyGrammar(segment: string, workspaceDir?: string): PolicyDecision {
+  const trimmed = segment.trim();
+  if (!trimmed || !STRICT_SPACES_ONLY_RE.test(trimmed)) {
+    return 'ask';
+  }
+
+  const tokens = trimmed.split(/ +/).filter(Boolean);
+  if (tokens.length === 0 || tokens.some((t) => !STRICT_SAFE_TOKEN_RE.test(t))) {
+    return 'ask';
+  }
 
   const cmd = tokens[0]!.toLowerCase();
   const args = tokens.slice(1);
-
-  if (segmentReferencesSensitiveFile(segment)) {
-    return 'deny';
-  }
 
   if (cmd === 'pwd') {
     return args.every((a) => a.startsWith('-')) ? 'allow' : 'ask';
@@ -430,7 +851,7 @@ function isReadOnlySegmentAllowed(segment: string, workspaceDir?: string): Polic
   if (cmd === 'ls' || cmd === 'dir') {
     for (const arg of args) {
       if (arg.startsWith('-')) continue;
-      if (isOutsideWorkspacePathArg(arg, workspaceDir)) {
+      if (isArgSensitive(arg, workspaceDir) || isOutsideWorkspacePathArg(arg, workspaceDir)) {
         return 'deny';
       }
     }
@@ -439,7 +860,15 @@ function isReadOnlySegmentAllowed(segment: string, workspaceDir?: string): Polic
 
   if (cmd === 'git') {
     const sub = args[0]?.toLowerCase();
-    if (sub === 'push' || args.some((a, i) => !a.startsWith('-') && a.toLowerCase() === 'push' && (i === 0 || !args[i - 1]?.startsWith('-')))) {
+    if (
+      sub === 'push' ||
+      args.some(
+        (a, i) =>
+          !a.startsWith('-') &&
+          a.toLowerCase() === 'push' &&
+          (i === 0 || !args[i - 1]?.startsWith('-')),
+      )
+    ) {
       return 'deny';
     }
     if (sub === 'status' || sub === 'diff' || sub === 'log') {
@@ -455,8 +884,11 @@ function isReadOnlySegmentAllowed(segment: string, workspaceDir?: string): Polic
           continue;
         }
         if (!afterDashDash && a.startsWith('-')) continue;
-        if (isSensitiveFile(a)) return 'deny';
-        if ((afterDashDash || a.includes('/') || a.includes('\\') || a.includes('..')) && isOutsideWorkspacePathArg(a, workspaceDir)) {
+        if (isArgSensitive(a, workspaceDir)) return 'deny';
+        if (
+          (afterDashDash || a.includes('/') || a.includes('..')) &&
+          isOutsideWorkspacePathArg(a, workspaceDir)
+        ) {
           return 'deny';
         }
       }
@@ -469,24 +901,82 @@ function isReadOnlySegmentAllowed(segment: string, workspaceDir?: string): Polic
     const fileArgs = args.filter((a) => !a.startsWith('-'));
     if (fileArgs.length === 0) return 'ask';
     for (const fileArg of fileArgs) {
-      if (isSensitiveFile(fileArg) || isOutsideWorkspacePathArg(fileArg, workspaceDir)) {
+      if (isArgSensitive(fileArg, workspaceDir) || isOutsideWorkspacePathArg(fileArg, workspaceDir)) {
         return 'deny';
       }
     }
     return 'allow';
   }
 
-  if (cmd === 'get-content' || cmd === 'gc') {
+  return 'ask';
+}
+
+function isReadOnlySegmentAllowed(segment: string, workspaceDir?: string): PolicyDecision {
+  const tokens = tokenizeSegment(segment);
+  if (tokens.length === 0) return 'ask';
+
+  const cmd = tokens[0]!.toLowerCase();
+  const baseCmd = cmd.split(/[\\/]/).pop() ?? cmd;
+  const args = tokens.slice(1);
+
+  if (segmentReferencesSensitiveFile(segment, workspaceDir)) {
+    return 'deny';
+  }
+
+  if (baseCmd === 'git') {
+    const sub = args[0]?.toLowerCase();
+    if (
+      sub === 'push' ||
+      args.some(
+        (a, i) =>
+          !a.startsWith('-') &&
+          a.toLowerCase() === 'push' &&
+          (i === 0 || !args[i - 1]?.startsWith('-')),
+      )
+    ) {
+      return 'deny';
+    }
+    if (sub === 'status' || sub === 'diff' || sub === 'log') {
+      const rest = args.slice(1);
+      let afterDashDash = false;
+      for (const a of rest) {
+        if (a === '--') {
+          afterDashDash = true;
+          continue;
+        }
+        if (!afterDashDash && a.startsWith('-')) continue;
+        if (isArgSensitive(a, workspaceDir)) return 'deny';
+        if (
+          (afterDashDash || a.includes('/') || a.includes('\\') || a.includes('..')) &&
+          isOutsideWorkspacePathArg(a, workspaceDir)
+        ) {
+          return 'deny';
+        }
+      }
+    }
+  }
+
+  if (
+    baseCmd === 'ls' ||
+    baseCmd === 'dir' ||
+    baseCmd === 'cat' ||
+    baseCmd === 'type' ||
+    baseCmd === 'get-content' ||
+    baseCmd === 'gc'
+  ) {
     const fileArgs = args.filter((a) => !a.startsWith('-'));
     for (const fileArg of fileArgs) {
-      if (isSensitiveFile(fileArg) || isOutsideWorkspacePathArg(fileArg, workspaceDir)) {
+      if (isArgSensitive(fileArg, workspaceDir) || isOutsideWorkspacePathArg(fileArg, workspaceDir)) {
         return 'deny';
       }
     }
-    return 'ask';
+    if (baseCmd === 'get-content' || baseCmd === 'gc') {
+      return 'ask';
+    }
   }
 
-  return 'ask';
+  // Strict grammar path required to reach 'allow'
+  return checkStrictReadOnlyGrammar(segment, workspaceDir);
 }
 
 const DECISION_RANK: Record<PolicyDecision, number> = {
@@ -669,17 +1159,19 @@ export class PolicyEngine {
       target: trimmed,
     };
 
+    const hasAmbiguousSyntax =
+      parsed.unclosedQuote ||
+      parsed.hasSubshell ||
+      parsed.hasWrapper ||
+      parsed.hasRedirection ||
+      parsed.hasAmbiguity;
+
     // Check explicit non-project custom / user YAML rules (first match wins)
     const customRule = this.matchCustomRules('execute_command', fullFields, 'non-project');
     if (customRule) {
-      const isCompound =
-        parsed.segments.length > 1 ||
-        parsed.hasSubshell ||
-        parsed.hasWrapper ||
-        parsed.hasRedirection ||
-        parsed.unclosedQuote;
+      const isCompoundOrAmbiguous = parsed.segments.length > 1 || hasAmbiguousSyntax;
 
-      if (customRule.decision !== 'allow' || !isCompound) {
+      if (customRule.decision !== 'allow' || !isCompoundOrAmbiguous) {
         return {
           decision: customRule.decision,
           reason: customRule.reason,
@@ -691,7 +1183,7 @@ export class PolicyEngine {
         };
       }
 
-      if (!parsed.unclosedQuote && !parsed.hasSubshell && !parsed.hasWrapper) {
+      if (!hasAmbiguousSyntax) {
         let compoundDecision: PolicyDecision = 'allow';
         for (const seg of parsed.segments) {
           const segRule = this.matchCustomRules(
@@ -733,17 +1225,8 @@ export class PolicyEngine {
       }
     }
 
-    if (parsed.unclosedQuote || parsed.hasSubshell || parsed.hasWrapper || parsed.hasRedirection) {
-      return {
-        decision: 'ask',
-        reason: 'Command uses shell subshells, wrappers, redirection, or unclosed quotes.',
-        source: 'default',
-        segments: parsed.segments,
-        loadedPolicyFiles: this.loadedFiles,
-      };
-    }
-
-    let overall: PolicyDecision = 'allow';
+    // Evaluate every segment first so explicit/safety deny & block always win over ask
+    let segmentOutcome: PolicyDecision = 'allow';
     for (const seg of parsed.segments) {
       const segRule = this.matchCustomRules(
         'execute_command',
@@ -770,15 +1253,32 @@ export class PolicyEngine {
         };
       }
       if (segDecision === 'ask') {
-        overall = 'ask';
+        segmentOutcome = 'ask';
       }
     }
 
+    if (hasAmbiguousSyntax || parsed.segments.length !== 1) {
+      return {
+        decision: 'ask',
+        reason: hasAmbiguousSyntax
+          ? `Command contains ambiguous or non-trivial shell syntax (${parsed.ambiguityReasons.join(', ') || 'wrapper/redirection/subshell'}).`
+          : 'Compound commands default to ask policy.',
+        source: 'default',
+        segments: parsed.segments,
+        loadedPolicyFiles: this.loadedFiles,
+      };
+    }
+
+    // Rule 1b strict auto-ALLOW path: entire trimmed command must satisfy strict grammar (no metacharacters)
+    const strictDecision = segmentOutcome === 'allow'
+      ? checkStrictReadOnlyGrammar(trimmed, workspaceDir)
+      : segmentOutcome;
+
     return {
-      decision: overall,
+      decision: strictDecision,
       reason:
-        overall === 'allow'
-          ? 'All command segments match the read-only allowlist or allow policy.'
+        strictDecision === 'allow'
+          ? 'Command strictly matches the read-only allowlist grammar with no metacharacters.'
           : 'Default bash/command policy is ask unless read-only or explicitly allowed.',
       source: 'default',
       segments: parsed.segments,
@@ -801,6 +1301,12 @@ export class PolicyEngine {
     }
 
     const parsed = splitCommandSegments(trimmed);
+    if (/[\t\r\n\0]/.test(command)) {
+      parsed.hasAmbiguity = true;
+      if (!parsed.ambiguityReasons.includes('control-or-tab')) {
+        parsed.ambiguityReasons.push('control-or-tab');
+      }
+    }
     if (parsed.segments.length === 0) {
       return {
         decision: 'ask',
@@ -811,9 +1317,10 @@ export class PolicyEngine {
       };
     }
 
-    // Critical safety checks never bypassable by YAML allow rules
-    for (const seg of parsed.segments) {
-      const critReason = matchCriticalCommand(seg);
+    // Critical safety checks (segments + line-continuation-joined view) never bypassable by YAML allow rules
+    const joinedContinuations = trimmed.replace(/(?:\\|\^|`)\r?\n/g, ' ');
+    for (const candidate of [...parsed.segments, joinedContinuations]) {
+      const critReason = matchCriticalCommand(candidate);
       if (critReason) {
         return {
           decision: 'block',
@@ -826,7 +1333,7 @@ export class PolicyEngine {
     }
 
     for (const seg of parsed.segments) {
-      if (segmentReferencesSensitiveFile(seg)) {
+      if (segmentReferencesSensitiveFile(seg, workspaceDir)) {
         return {
           decision: 'deny',
           reason: 'Command references a sensitive file.',
@@ -838,7 +1345,7 @@ export class PolicyEngine {
     }
 
     for (const target of parsed.redirectionTargets) {
-      if (isSensitiveFile(target) || isOutsideWorkspacePathArg(target, workspaceDir)) {
+      if (isArgSensitive(target, workspaceDir) || isOutsideWorkspacePathArg(target, workspaceDir)) {
         return {
           decision: 'deny',
           reason: `Redirection target "${target}" is outside workspace or sensitive.`,

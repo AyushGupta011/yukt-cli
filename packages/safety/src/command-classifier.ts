@@ -1,14 +1,19 @@
 import { RiskLevel } from '@yukt/shared';
-import { matchCriticalCommand, splitCommandSegments } from '@yukt/tools';
+import { matchCriticalCommand, PolicyEngine, splitCommandSegments } from '@yukt/tools';
 
 export class CommandClassifier {
-  classify(command: string): { risk: RiskLevel; reason: string; requiresApproval: boolean } {
+  private readonly policy = new PolicyEngine();
+
+  classify(
+    command: string,
+    workspaceDir?: string,
+  ): { risk: RiskLevel; reason: string; requiresApproval: boolean } {
     const cmd = command.trim();
     if (!cmd) {
       return { risk: 'medium', reason: 'Empty command', requiresApproval: true };
     }
 
-    const parsed = splitCommandSegments(cmd);
+    const parsed = splitCommandSegments(command);
     for (const seg of parsed.segments) {
       const criticalReason = matchCriticalCommand(seg);
       if (criticalReason) {
@@ -16,10 +21,28 @@ export class CommandClassifier {
       }
     }
 
-    if (parsed.unclosedQuote || parsed.hasSubshell || parsed.hasWrapper || parsed.hasRedirection) {
+    if (
+      parsed.unclosedQuote ||
+      parsed.hasSubshell ||
+      parsed.hasWrapper ||
+      parsed.hasRedirection ||
+      parsed.hasAmbiguity
+    ) {
       return {
         risk: 'high',
-        reason: 'Command uses subshells, wrappers, redirection, or unclosed quotes',
+        reason: 'Command uses subshells, wrappers, redirection, quotes, or ambiguous shell syntax',
+        requiresApproval: true,
+      };
+    }
+
+    const decision = this.policy.evaluateCommand(command, workspaceDir);
+    if (decision === 'block') {
+      return { risk: 'critical', reason: 'Blocked critical command', requiresApproval: true };
+    }
+    if (decision === 'deny') {
+      return {
+        risk: 'high',
+        reason: 'Command targets sensitive file or escapes workspace',
         requiresApproval: true,
       };
     }
@@ -42,12 +65,8 @@ export class CommandClassifier {
       }
     }
 
-    const safePrefixes = ['ls', 'dir', 'cat', 'type', 'git status', 'git diff', 'git log', 'pwd'];
-    const allSafe = parsed.segments.every((seg) =>
-      safePrefixes.some((p) => seg === p || seg.startsWith(`${p} `)),
-    );
-    if (allSafe) {
-      return { risk: 'low', reason: 'Read-only operation', requiresApproval: false };
+    if (decision === 'allow') {
+      return { risk: 'low', reason: 'Strict read-only operation', requiresApproval: false };
     }
 
     return { risk: 'medium', reason: 'Requires approval by default policy', requiresApproval: true };

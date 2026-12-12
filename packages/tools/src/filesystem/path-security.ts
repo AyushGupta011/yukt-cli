@@ -43,7 +43,7 @@ function stripExtendedPrefix(p: string): string {
   return p;
 }
 
-function hasUnsafeWindowsSyntax(rawPath: string): string | undefined {
+export function hasUnsafeWindowsSyntax(rawPath: string): string | undefined {
   const cleaned = stripExtendedPrefix(rawPath);
 
   // Alternate Data Streams (any ':' after optional drive letter prefix C:)
@@ -176,19 +176,27 @@ export function isPathWithinWorkspace(
   return isRelativeInside(canonicalWorkspace, canonicalTarget);
 }
 
+function stripAdsAndTrailing(segment: string, isDriveRoot = false): string {
+  if (isDriveRoot && /^[a-zA-Z]:$/.test(segment)) {
+    return segment;
+  }
+  const withoutAds = segment.includes(':') ? (segment.split(':')[0] ?? segment) : segment;
+  return withoutAds.replace(/[. ]+$/, '');
+}
+
 export function isSensitiveFile(filePath: string): boolean {
   if (!filePath) return false;
   const normalized = stripExtendedPrefix(filePath).replace(/\\/g, '/');
   const segments = normalized.split('/').filter(Boolean);
   const rawBasename = segments[segments.length - 1] ?? '';
-  const basename = rawBasename.replace(/[. ]+$/, '');
+  const basename = stripAdsAndTrailing(rawBasename, segments.length === 1);
 
   if (SENSITIVE_BASENAME_PATTERNS.some((pattern) => pattern.test(basename))) {
     return true;
   }
 
-  for (const seg of segments) {
-    const cleanSeg = seg.replace(/[. ]+$/, '').toLowerCase();
+  for (let i = 0; i < segments.length; i++) {
+    const cleanSeg = stripAdsAndTrailing(segments[i]!, i === 0).toLowerCase();
     if (SENSITIVE_DIR_SEGMENTS.has(cleanSeg)) {
       return true;
     }
@@ -196,7 +204,11 @@ export function isSensitiveFile(filePath: string): boolean {
 
   const homeDir = os.homedir();
   if (homeDir) {
-    const resolvedCandidate = path.resolve(stripExtendedPrefix(filePath));
+    const cleanedPath = segments
+      .map((seg, i) => stripAdsAndTrailing(seg, i === 0))
+      .join('/');
+    const candidateInput = normalized.startsWith('/') ? `/${cleanedPath}` : cleanedPath;
+    const resolvedCandidate = path.resolve(candidateInput || stripExtendedPrefix(filePath));
     for (const dirName of SENSITIVE_DIR_SEGMENTS) {
       if (isRelativeInside(path.join(homeDir, dirName), resolvedCandidate)) {
         return true;
