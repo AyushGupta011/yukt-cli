@@ -23,8 +23,8 @@ Before opening a pull request, ensure all CI gates pass locally:
 ```bash
 pnpm install --frozen-lockfile
 pnpm lint
-pnpm typecheck
 pnpm build
+pnpm typecheck
 pnpm audit --prod --audit-level=high
 pnpm test
 pnpm test:security
@@ -45,8 +45,8 @@ for node_img in node:20 node:22; do
     corepack enable
     pnpm install --frozen-lockfile
     pnpm lint
-    pnpm typecheck
     pnpm build
+    pnpm typecheck
     pnpm audit --prod --audit-level=high
     pnpm test
     pnpm test:security

@@ -57,17 +57,17 @@ jobs:
           set -o pipefail
           pnpm lint 2>&1 | tee ci-logs/lint.log
 
-      - name: Typecheck
-        shell: bash
-        run: |
-          set -o pipefail
-          pnpm typecheck 2>&1 | tee ci-logs/typecheck.log
-
       - name: Build packages
         shell: bash
         run: |
           set -o pipefail
           pnpm build 2>&1 | tee ci-logs/build.log
+
+      - name: Typecheck
+        shell: bash
+        run: |
+          set -o pipefail
+          pnpm typecheck 2>&1 | tee ci-logs/typecheck.log
 
       - name: Production dependency security audit
         shell: bash
