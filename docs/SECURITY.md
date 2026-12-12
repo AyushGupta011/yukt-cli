@@ -15,7 +15,11 @@ Yukt operates locally on a developer's workstation and executes LLM-chosen tool 
 3. **Unintended or Destructive Shell Execution**
    - Default tool policy is **`ask`**; only a narrow read-only command allowlist auto-approves without prompting.
    - Commands are parsed into segments across `;`, `&&`, `||`, `|`, `&`, `$()`, backticks, newlines, wrappers (`cmd /c`, `powershell -c`, `bash -c`, `env`), and output redirections (`>` / `>>`), requiring **every segment** to be independently allowed.
-   - `.yukt/policy.yaml` (project) and `~/.yukt/policy.yaml` (user) provide schema-validated `allow | ask | deny` rules (first match wins, unknown tools default-deny, `git push` denied by default, `git commit` requires approval).
+   - `.yukt/policy.yaml` (project) and `~/.yukt/policy.yaml` (user) provide schema-validated `allow | ask | deny` rules (`unknown` tools default-deny, `git push` denied by default across tool and shell, `git commit` requires approval). Project-level `.yukt/policy.yaml` rules can **only tighten** permissions (`allow -> ask/deny`, `ask -> deny`) and can never loosen user or built-in policy.
+   - Glob patterns in search and directory listing tools are bounded (`512` max length, max brace depth `3`, max brace groups `8`) to prevent brace-expansion CPU/memory DoS.
+7. **Untrusted Repository Config Isolation (`trusted-projects.json`)**
+   - Repository `.yukt/config.json` cannot start MCP servers, register/override provider `baseUrl` endpoints, or access/resolve credentials unless the user explicitly trusts the canonical directory path.
+   - Trust is stored keyed by SHA-256 hash of `.yukt/config.json` in `~/.yukt/trusted-projects.json`; any modification to `.yukt/config.json` invalidates trust and re-prompts interactively. Headless `yukt run` refuses untrusted project config unless `--trust` is passed.
    - Child processes receive a strict **environment variable allowlist** (`PATH`, `HOME`/`USERPROFILE`, `TEMP`/`TMP`, `SystemRoot`, etc.) — provider API keys are stripped from child environments.
 4. **Secret Leakage in Outputs & Traces**
    - `OutputSafetyFilter` (`SecretDetector`) and `SessionTraceLogger` redact keys (`sk-ant-`, `sk-`, `AIza`, `gsk_`, `nvapi-`, GitHub PATs, AWS keys, JWTs, bearer tokens, and `KEY=VALUE` assignments) before outputs reach the model, terminal, or `~/.yukt/logs/<sessionId>.jsonl`.

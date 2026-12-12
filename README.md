@@ -16,7 +16,7 @@ Yukt is a terminal coding intelligence CLI featuring a bounded tool loop, declar
 - **Multi-Provider + Local Free Inference:** OpenAI, Anthropic, Google Gemini (`x-goog-api-key` header), Groq, NVIDIA NIM, Ollama (local/free), and any custom OpenAI-compatible `baseURL`, with transient-only HTTP retries, `ModelRouter` fallback chains, and per-model USD cost tracking.
 - **Persistence, Traces & Safe Undo:** SQLite checkpoints (`~/.yukt/sessions.db`), idempotent `yukt --resume`, non-destructive shadow git snapshots (`/undo`, `/diff`), and redacted JSONL session traces (`~/.yukt/logs/<sessionId>.jsonl`, `yukt stats`).
 - **Headless & MCP:** `yukt run "<task>" --json` for automation and `@modelcontextprotocol/sdk` stdio MCP server integration.
-- **Built-in Eval Harness:** YAML tasks + temp repo fixtures, 9 graders (`tests_pass`, `file_contains`, `file_unchanged`, `tool_sequence`, `tool_not_used`, `max_steps`, `max_cost`, `regex`, `llm_judge`), multi-trial stats, provider comparison matrix, and CI `--compare` regression gates.
+- **Built-in Eval Harness:** YAML tasks + temp repo fixtures, 11 graders (`tests_pass`, `file_contains`, `file_unchanged`, `tool_sequence`, `tool_not_used`, `max_steps`, `max_cost`, `max_provider_calls`, `no_leaked_secrets`, `regex`, `llm_judge`), multi-trial stats (`max` latency for `< 20` trials, `p95` for `>= 20`), provider comparison matrix, and CI `--compare` regression gates.
 
 ---
 
@@ -73,16 +73,17 @@ yukt --mode ask                 # Prompt on every mutating tool/command
 yukt --sandbox                  # Isolate execute_command inside Docker (--network=none)
 yukt --resume                   # Resume latest session idempotently
 
-# Non-interactive headless automation
+# Non-interactive headless automation (--trust required if workspace has .yukt/config.json)
 yukt run "Fix failing test in src/math.ts" --yes --max-steps 8 --max-cost 0.25 --json
+yukt run "Refactor helper" --trust --yes --json
 
 # Inspect policy decision, sessions, and telemetry stats
 yukt policy check "npm test && git push origin main"
 yukt sessions
 yukt stats
 
-# Run evaluation suite & baseline regression gate
-yukt eval run --suite evals/tasks --trials 2 --compare evals/baseline.json
+# Run evaluation suite & baseline regression gate (fake defaults to trials=1)
+yukt eval run --suite evals/tasks --compare evals/baseline.json
 yukt eval matrix --providers openai/gpt-4o-mini,groq/llama-3.3-70b-versatile --trials 3
 ```
 
@@ -111,19 +112,34 @@ For package-level details, see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
 ## Safety Model
 
-Yukt defaults to **`ask`** (or explicit interactive approval depending on `--mode`), restricts file access to the canonical workspace root (`realpath` + `path.relative`), blocks sensitive credential files (`.env*`, `*.pem`, `id_rsa*`, `credentials.json`, `~/.ssh`, `~/.yukt`), parses shell command chains/subshells/redirections per segment, scrubs child environment variables to an explicit allowlist, wraps untrusted outputs with taint locks, and redacts secrets before logs or prompts are emitted.
+Yukt defaults to **`ask`** (or explicit interactive approval depending on `--mode`), restricts file access to the canonical workspace root (`realpath` + `path.relative`), blocks sensitive credential files (`.env*`, `*.pem`, `id_rsa*`, `credentials.json`, `~/.ssh`, `~/.yukt`), parses shell command chains/subshells/redirections per segment, caps glob pattern length/brace depth, scrubs child environment variables to an explicit allowlist, enforces a SHA-256 project trust boundary on `.yukt/config.json` (`--trust` in headless mode) while restricting `.yukt/policy.yaml` to tightening-only rules, wraps untrusted outputs with taint locks, and redacts secrets before logs, traces, SQLite persistence, or prompts are emitted.
 
-Read the complete threat model and credential storage tradeoffs in [docs/SECURITY.md](./docs/SECURITY.md), and the resolved Phase 0 audit in [docs/AUDIT.md](./docs/AUDIT.md).
+**Cost & Step Budget Granularity:** Step/iteration budgets (`maxSteps`) check before every provider request, ensuring zero additional LLM requests occur once the limit is reached. Dollar budgets (`maxCostUsd`) are enforced before each model request and evaluated immediately after token usage for a turn arrives, so final session cost may slightly exceed `maxCostUsd` by at most one in-flight completion turn before halting with status `budget_exceeded`.
+
+Read the complete threat model, dependency audit status, and credential storage tradeoffs in [docs/SECURITY.md](./docs/SECURITY.md), and the resolved Phase 0 audit in [docs/AUDIT.md](./docs/AUDIT.md).
 
 ---
 
-## Deterministic Eval Baseline
+## Evaluation Results
 
-Measured on the built-in 22-task suite ([evals/tasks](./evals/tasks)) with scripted deterministic `FakeModel` (`--trials 2`, stored in [evals/baseline.json](./evals/baseline.json)):
+### Deterministic Harness Tests (`FakeModel`)
 
-| Suite | Tasks | Trials / Task | Passed | Pass Rate | Avg Steps | Avg Simulated Cost | Gate Thresholds |
+Measured on the built-in 22-task suite ([evals/tasks](./evals/tasks)) with scripted deterministic `FakeModel` (`trials=1` default for `fake`, baseline stored in [evals/baseline.json](./evals/baseline.json)). These tests verify tool routing, safety policies, secret redaction in JSONL/SQLite artifacts, budgets, abort handling, and harness plumbing (`llm_judge` runs as a **plumbing check** under `fake` using scripted verdicts):
+
+| Suite | Provider | Trials / Task | Passed | Pass Rate | Avg Steps | Avg Simulated Cost | Max Latency | Gate Thresholds |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `evals/tasks` | `fake` (`FakeModel`) | 1 | 22 / 22 | 100.0% | 2.45 | `$0.000350` | 988 ms | Pass drop `<= 5%`, Cost rise `<= 20%` |
+
+### Real-Model Results (To Be Populated)
+
+Run `yukt eval matrix --suite evals/tasks --providers <provider/model,...> --trials 3` with live API keys or local Ollama to populate empirical model quality numbers (for real providers, outcome graders are primary; non-safety `tool_sequence` checks are informational):
+
+| Provider / Model | Trials / Task | Passed | Pass Rate | Avg Steps | Avg Cost ($) | Latency (`max` / `p95`) | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `evals/tasks` (`fake` provider) | 22 | 2 | 22 / 22 | 100.0% | 2.45 | `$0.000350` | Pass drop `<= 5%`, Cost rise `<= 20%` |
+| `ollama/qwen2.5-coder:7b` | TBD | — | — | — | `$0.000000` | — | Pending live local run |
+| `groq/llama-3.3-70b-versatile` | TBD | — | — | — | — | — | Pending live API run |
+| `openai/gpt-4o-mini` | TBD | — | — | — | — | — | Pending live API run |
+| `anthropic/claude-3-5-sonnet` | TBD | — | — | — | — | — | Pending live API run |
 
 ---
 
@@ -143,10 +159,11 @@ Measured on the built-in 22-task suite ([evals/tasks](./evals/tasks)) with scrip
 
 ## Known Limitations
 
-- **OS Process Isolation Requires `--sandbox`:** Running `execute_command` without `--sandbox` executes approved binaries under your OS user permissions; enable `--sandbox` (Docker) for untrusted codebases.
+- **OS Process Isolation Requires `--sandbox`:** Running `execute_command` without `--sandbox` executes approved binaries under your OS user permissions; enable `--sandbox` (Docker) for untrusted repositories.
 - **Plaintext Credentials on Windows:** `~/.yukt/credentials.json` uses POSIX `0600` on Linux/macOS, which has no direct equivalent on Windows NTFS ACLs — prefer `--api-key-env VAR_NAME` (`${ENV_VAR}` references).
-- **No Built-In Tree-Sitter Repo Map:** Context selection currently relies on `@yukt/context` workspace scanning, relevance ranking, and `.gitignore` filtering rather than tree-sitter AST symbol maps.
-- **TUI Command Palette Labels:** `CommandPalette` includes a few planned slash labels (`/copy`, `/debug`, `/editor`, `/export`, `/fork`) that remain unimplemented in interactive mode.
+- **Per-Turn Cost Budget Granularity:** `maxCostUsd` stops execution as soon as accumulated turn cost reaches or exceeds the threshold; an active turn cannot be billed mid-stream, so total cost can overshoot by up to one completion turn.
+- **No Built-In AST Repo Map:** Context selection uses `@yukt/context` workspace scanning, relevance ranking, and `.gitignore` negation filtering rather than AST symbol indexing.
+- **Fake Harness Evals Are Plumbing Checks Only:** Deterministic `evals/tasks` runs under `fake` validate agent loop mechanics, redaction, budgets, and safety gates using scripted tool calls — real coding capability must be measured separately via `yukt eval matrix` against live models.
 
 ---
 

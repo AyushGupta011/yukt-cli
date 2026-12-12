@@ -30,7 +30,7 @@
 | **MED-03** | Medium | **Closed** | `306bb86` | Fixed `zodSchemaToJsonSchema` optional defaults, descriptions, enums, nested objects, and arrays across all tools. |
 | **MED-04** | Medium | **Closed** | `306bb86`, `fd12b9f` | Replaced `shell: true` `grep` with pure-Node `search_code` honoring `.gitignore` negation patterns cross-platform. |
 | **MED-05** | Medium | **Closed** | `fd12b9f` | Fixed double-escaped regexes in `@yukt/context` (`gitignore.ts`, `scanner.ts`, `relevance.ts`) with Windows path normalization tests. |
-| **MED-06** | Medium | **Partially** | `a0ab70b` | Deleted all 6 unused sub-agent classes (`Planner`..`Researcher`) keeping minimal `Supervisor`; `CommandPalette.tsx` still displays unimplemented planned slash labels (`/copy`, `/debug`, `/editor`, `/export`, `/fork`). |
+| **MED-06** | Medium | **Closed** | `a0ab70b`, `34cf52e` | Deleted all 6 unused sub-agent classes (`Planner`–`Researcher`) keeping minimal `Supervisor`; removed the 5 unimplemented slash entries (`/copy`, `/debug`, `/editor`, `/export`, `/fork`) from `CommandPalette.tsx`. |
 | **LOW-01** | Low | **Closed** | `3aa4a4e` | Eliminated all `any` and `@ts-ignore` diagnostics (`pnpm lint` exits `0`). |
 | **LOW-02** | Low | **Closed** | `b3b9475`, `3aa4a4e` | Consolidated shared HTTP retry transport and deduplicated OpenAI-compatible `generate`/`stream` boilerplate. |
 | **LOW-03** | Low | **Closed** | `3aa4a4e` | Replaced `Math.random()` ID generation with `crypto.randomUUID()`; local `scratch/` excluded by `.gitignore`. |
