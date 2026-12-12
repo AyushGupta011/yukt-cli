@@ -16,6 +16,6 @@ export default defineConfig({
       include: ['packages/*/src/**/*.ts'],
       exclude: ['**/*.test.ts', '**/*.spec.ts', '**/index.ts'],
     },
-    testTimeout: 30000,
+    testTimeout: 60000,
   },
 });

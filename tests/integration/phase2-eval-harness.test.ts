@@ -208,17 +208,14 @@ graders:
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-eval-cli-'));
     tempDirs.push(tmp);
     const outFile = path.join(tmp, 'results.json');
+    const cfgDir = path.join(tmp, 'home-cfg');
     const cliEntry = path.resolve(process.cwd(), 'apps', 'cli', 'dist', 'index.js');
 
-    const { stdout } = await execFileAsync(process.execPath, [
-      cliEntry,
-      'eval',
-      'run',
-      '--suite',
-      'evals/tasks',
-      '--output',
-      outFile,
-    ]);
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [cliEntry, 'eval', 'run', '--suite', 'evals/tasks', '--output', outFile],
+      { env: { ...process.env, YUKT_CONFIG_DIR: cfgDir } },
+    );
 
     expect(stdout).toContain('01-fix-bug');
     expect(stdout).toContain('Passed: 22/22 (100.0%)');
