@@ -6,12 +6,14 @@ import { theme } from '../theme.js';
 interface InputDialogProps {
   title: string;
   placeholder?: string;
+  mask?: string;
   onSubmit: (value: string) => void;
   onCancel: () => void;
 }
 
-export const InputDialog: React.FC<InputDialogProps> = ({ title, placeholder, onSubmit, onCancel }) => {
+export const InputDialog: React.FC<InputDialogProps> = ({ title, placeholder, mask, onSubmit, onCancel }) => {
   const [value, setValue] = useState('');
+  const effectiveMask = mask && !value.startsWith('$') ? mask : undefined;
 
   useInput((_, key) => {
     if (key.escape) {
@@ -34,6 +36,7 @@ export const InputDialog: React.FC<InputDialogProps> = ({ title, placeholder, on
             onChange={setValue}
             onSubmit={() => onSubmit(value)}
             placeholder={placeholder}
+            mask={effectiveMask}
           />
         </Box>
       </Box>

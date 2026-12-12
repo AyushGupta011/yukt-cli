@@ -162,14 +162,22 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   const firstLineContent = ' Ask anything... ';
   const availableInputWidth = Math.max(8, safeWidth - 1 - firstLineContent.length);
 
+  // Mask raw API key argument in `/connect <provider> <secret>` while keeping `${ENV_VAR}` readable
+  const maskConnectSecret = (raw: string): string => {
+    const match = /^(\/connect\s+\S+\s+)([^\s$]\S*)(.*)$/i.exec(raw);
+    if (!match) return raw;
+    return `${match[1]}${'*'.repeat(match[2]!.length)}${match[3] ?? ''}`;
+  };
+  const displayValue = maskConnectSecret(value);
+
   // Keep the cursor visible within a single-line sliding window
-  const clampedCursor = Math.max(0, Math.min(cursorOffset, value.length));
+  const clampedCursor = Math.max(0, Math.min(cursorOffset, displayValue.length));
   const maxContentCols = availableInputWidth;
   let windowStart = 0;
   if (clampedCursor >= maxContentCols) {
     windowStart = clampedCursor - maxContentCols + 1;
   }
-  const visibleText = value.slice(windowStart, windowStart + maxContentCols);
+  const visibleText = displayValue.slice(windowStart, windowStart + maxContentCols);
   const relCursor = clampedCursor - windowStart;
 
   let renderedLength: number;

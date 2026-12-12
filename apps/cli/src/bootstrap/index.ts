@@ -646,11 +646,15 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
         message: `Connected ${provider.name} (${modelsCount} models loaded). Use \`/models\` to select a model.`,
       };
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const withoutLiteralKey =
+        resolvedKey && resolvedKey.length >= 4
+          ? rawMsg.split(resolvedKey).join('[REDACTED_KEY]')
+          : rawMsg;
       return {
         connected: false,
         modelsCount: 0,
-        message: `Credentials saved for ${normalizedId}, but connection failed: ${safetyLayer.validateOutput(msg)}`,
+        message: `Credentials saved for ${normalizedId}, but connection failed: ${safetyLayer.validateOutput(withoutLiteralKey)}`,
       };
     }
   };

@@ -5,6 +5,7 @@ export * from './components/StreamingOutput.js';
 export * from './components/ToolStatus.js';
 export * from './components/PermissionPrompt.js';
 export * from './components/InputPrompt.js';
+export * from './components/InputDialog.js';
 export * from './components/StatusBar.js';
 export * from './components/DiffView.js';
 export * from './components/TaskSummary.js';

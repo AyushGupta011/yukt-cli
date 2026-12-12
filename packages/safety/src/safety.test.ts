@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { SafetyLayer, InputSafetyFilter, OutputSafetyFilter, CommandClassifier, WorkspaceGuard, PromptInjectionDetector, BudgetEnforcer } from '@yukt/safety';
 
 function makeSafety(workspaceDir = '/workspace') {
@@ -65,18 +65,54 @@ describe('BudgetEnforcer', () => {
     expect(enforcer.check().exceeded).toBe(false);
   });
 
-  it('resets per-run iterations and tool calls without clearing cost/tokens', () => {
-    const enforcer = new BudgetEnforcer({ maxAgentIterations: 2, maxToolCalls: 2, maxCostUsd: 1 });
-    enforcer.recordAgentIteration();
-    enforcer.recordAgentIteration();
-    enforcer.recordToolCall();
-    enforcer.recordCost(0.25);
-    enforcer.resetRun();
+  it('resets per-run iterations and tool calls without clearing cost/tokens or wall-time startTime', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const enforcer = new BudgetEnforcer({
+        maxAgentIterations: 2,
+        maxToolCalls: 2,
+        maxCostUsd: 1,
+        maxTimeMs: 5_000,
+      });
+      enforcer.recordAgentIteration();
+      enforcer.recordAgentIteration();
+      enforcer.recordToolCall();
+      enforcer.recordCost(0.25);
+      vi.advanceTimersByTime(3_000);
+      enforcer.resetRun();
 
+      expect(enforcer.check().exceeded).toBe(false);
+      expect(enforcer.getUsage().agentIterations).toBe(0);
+      expect(enforcer.getUsage().toolCalls).toBe(0);
+      expect(enforcer.getUsage().costUsd).toBe(0.25);
+
+      // Wall-time startTime must remain session-level across resetRun()
+      vi.advanceTimersByTime(3_000);
+      const timeResult = enforcer.check();
+      expect(timeResult.exceeded).toBe(true);
+      expect(timeResult.message).toContain('Time limit exceeded');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces session cost cap cumulatively across consecutive resetRun tasks', () => {
+    const enforcer = new BudgetEnforcer({
+      maxAgentIterations: 2,
+      maxToolCalls: 2,
+      maxCostUsd: 0.5,
+    });
+    enforcer.recordAgentIteration();
+    enforcer.recordCost(0.3);
     expect(enforcer.check().exceeded).toBe(false);
-    expect(enforcer.getUsage().agentIterations).toBe(0);
-    expect(enforcer.getUsage().toolCalls).toBe(0);
-    expect(enforcer.getUsage().costUsd).toBe(0.25);
+
+    enforcer.resetRun();
+    enforcer.recordAgentIteration();
+    enforcer.recordCost(0.3);
+    const result = enforcer.check();
+    expect(result.exceeded).toBe(true);
+    expect(result.message).toContain('Cost budget exceeded');
   });
 });
 

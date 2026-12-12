@@ -266,7 +266,7 @@ export async function handleCommand(input: string, context: AppContext): Promise
       return await command.handler(args, context);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      return `Error executing ${cmd}: ${msg}`;
+      return `Error executing ${cmd}: ${context.safetyLayer.validateOutput(msg)}`;
     }
   } else {
     return `Unknown command: ${cmd}. Type /help for a list of commands.`;

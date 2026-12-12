@@ -389,6 +389,7 @@ export const App: React.FC<AppProps> = ({
                 <InputDialog
                   title={`Enter API Key for ${dialogState.provider}`}
                   placeholder="Paste your API key or ${ENV_VAR}..."
+                  mask="*"
                   onSubmit={(key) => {
                     setDialogState(null);
                     if (key.trim()) {

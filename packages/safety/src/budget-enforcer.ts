@@ -38,11 +38,10 @@ export class BudgetEnforcer {
     }
   }
 
-  /** Resets per-task execution counters (iterations, tool calls, wall clock) for a new prompt while keeping session cost/token totals. */
+  /** Resets per-task loop counters (iterations, tool calls) for a new prompt while keeping session cost, token, and wall-time caps cumulative. */
   resetRun(): void {
     this.usage.toolCalls = 0;
     this.usage.agentIterations = 0;
-    this.usage.startTime = Date.now();
   }
 
   check(): { exceeded: boolean; limitName?: string; limit?: number; actual?: number; message?: string } {
