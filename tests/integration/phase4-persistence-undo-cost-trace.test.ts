@@ -45,7 +45,7 @@ describe('Phase 4: Persistence, safe undo, cost tracking, JSONL traces, and TUI 
     harness?.cleanup();
     harness = undefined;
     for (const d of tempDirs.splice(0)) {
-      fs.rmSync(d, { recursive: true, force: true });
+      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
