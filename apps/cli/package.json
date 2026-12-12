@@ -1,5 +1,5 @@
 {
-  "name": "yukt",
+  "name": "yukt-cli",
   "version": "0.1.0",
   "type": "module",
   "description": "Yukt — Autonomous Coding Intelligence CLI",
@@ -17,7 +17,8 @@
     "node": "20 || >=22"
   },
   "bin": {
-    "yukt": "./dist/index.js"
+    "yukt": "./dist/index.js",
+    "yukt-cli": "./dist/index.js"
   },
   "main": "./dist/index.js",
   "files": [

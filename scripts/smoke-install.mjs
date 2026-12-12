@@ -62,7 +62,8 @@ async function main() {
     );
     await runNpm(['install', tarballPath, '--no-audit', '--no-fund', '--cache', cacheDir], consumerDir);
 
-    const installedDist = path.join(consumerDir, 'node_modules', 'yukt', 'dist', 'index.js');
+    const cliPkgName = packInfo.name || JSON.parse(fs.readFileSync(path.join(cliDir, 'package.json'), 'utf8')).name;
+    const installedDist = path.join(consumerDir, 'node_modules', ...String(cliPkgName).split('/'), 'dist', 'index.js');
     if (!fs.existsSync(installedDist)) {
       throw new Error(`Installed binary entry missing: ${installedDist}`);
     }

@@ -26,10 +26,10 @@ Yukt is a terminal coding intelligence CLI featuring a bounded tool loop, declar
 
 ```bash
 # Run directly with npx (Node >= 20.19 or 22.13+ required)
-npx yukt --help
+npx yukt-cli --help
 
 # Or install globally
-npm install -g yukt
+npm install -g yukt-cli
 yukt --version
 ```
 
