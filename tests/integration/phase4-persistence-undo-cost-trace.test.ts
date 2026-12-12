@@ -45,7 +45,7 @@ describe('Phase 4: Persistence, safe undo, cost tracking, JSONL traces, and TUI 
     harness?.cleanup();
     harness = undefined;
     for (const d of tempDirs.splice(0)) {
-      fs.rmSync(d, { recursive: true, force: true });
+      fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
@@ -286,6 +286,27 @@ describe('Phase 4: Persistence, safe undo, cost tracking, JSONL traces, and TUI 
     expect(plainUndo.restored).toBe(true);
     expect(fs.readFileSync(path.join(plainWs, 'app.txt'), 'utf8')).toBe('original\n');
     expect(fs.existsSync(path.join(plainWs, 'extra.txt'))).toBe(false);
+
+    // 3. Git snapshot works even when runner has no global git user.name/user.email
+    const prevGlobalGitCfg = process.env.GIT_CONFIG_GLOBAL;
+    const emptyGitCfg = path.join(plainCfg, 'empty.gitconfig');
+    fs.writeFileSync(emptyGitCfg, '', 'utf8');
+    process.env.GIT_CONFIG_GLOBAL = emptyGitCfg;
+    try {
+      const noIdentityGitWs = makeTempDir('yukt-git-noident-');
+      execFileSync('git', ['init'], { cwd: noIdentityGitWs, stdio: 'pipe' });
+      fs.writeFileSync(path.join(noIdentityGitWs, 'file.txt'), 'before\n', 'utf8');
+      const noIdentSnaps = new WorkspaceSnapshotManager('sess-noident', noIdentityGitWs);
+      const snapRes = await noIdentSnaps.prepareBeforeToolCall('write_file', { path: 'file.txt' });
+      expect(snapRes.created).toBe(true);
+      expect(snapRes.isGit).toBe(true);
+    } finally {
+      if (prevGlobalGitCfg === undefined) {
+        delete process.env.GIT_CONFIG_GLOBAL;
+      } else {
+        process.env.GIT_CONFIG_GLOBAL = prevGlobalGitCfg;
+      }
+    }
   });
 
   it('tracks USD cost, flags unknown model pricing instead of 0, shows $0 for Ollama/local, and enforces maxCostUsd', async () => {

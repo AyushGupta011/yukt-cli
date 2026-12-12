@@ -304,18 +304,15 @@ fakeResponses:
     );
 
     const cliEntry = path.resolve(process.cwd(), 'apps', 'cli', 'dist', 'index.js');
+    const cfgDir = path.join(tmp, 'home-cfg');
     let exitCode = 0;
     let combinedOutput = '';
     try {
-      await execFileAsync(process.execPath, [
-        cliEntry,
-        'eval',
-        'run',
-        '--suite',
-        tasksDir,
-        '--compare',
-        baselinePath,
-      ]);
+      await execFileAsync(
+        process.execPath,
+        [cliEntry, 'eval', 'run', '--suite', tasksDir, '--compare', baselinePath],
+        { env: { ...process.env, YUKT_CONFIG_DIR: cfgDir } },
+      );
     } catch (err: unknown) {
       const e = err as { code?: number; stdout?: string; stderr?: string };
       exitCode = typeof e.code === 'number' ? e.code : 1;
@@ -458,20 +455,25 @@ graders:
       expect(matrixTable).toContain('100.0%');
 
       const outFile = path.join(tmp, 'matrix.json');
+      const cfgDir = path.join(tmp, 'home-cfg');
       const cliEntry = path.resolve(process.cwd(), 'apps', 'cli', 'dist', 'index.js');
-      const { stdout } = await execFileAsync(process.execPath, [
-        cliEntry,
-        'eval',
-        'matrix',
-        '--suite',
-        tasksDir,
-        '--providers',
-        'alpha/model-alpha,beta/model-beta',
-        '--trials',
-        '1',
-        '--output',
-        outFile,
-      ]);
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [
+          cliEntry,
+          'eval',
+          'matrix',
+          '--suite',
+          tasksDir,
+          '--providers',
+          'alpha/model-alpha,beta/model-beta',
+          '--trials',
+          '1',
+          '--output',
+          outFile,
+        ],
+        { env: { ...process.env, YUKT_CONFIG_DIR: cfgDir } },
+      );
 
       expect(stdout).toContain('Eval Provider Matrix');
       expect(stdout).toContain('alpha');

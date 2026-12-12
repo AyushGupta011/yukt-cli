@@ -69,6 +69,14 @@ describe('Phase 9b.D: E2E enforcement and yukt policy check / ToolGateway single
     });
 
     execFileSync('git', ['init'], { cwd: harness.workspaceDir, stdio: 'pipe' });
+    execFileSync('git', ['config', 'user.email', 'sec@example.com'], {
+      cwd: harness.workspaceDir,
+      stdio: 'pipe',
+    });
+    execFileSync('git', ['config', 'user.name', 'Sec Test'], {
+      cwd: harness.workspaceDir,
+      stdio: 'pipe',
+    });
     fs.appendFileSync(
       path.join(harness.workspaceDir, '.git', 'config'),
       `\n[remote "canary"]\n\turl = https://user:${gitConfigToken}@example.invalid/repo.git\n`,

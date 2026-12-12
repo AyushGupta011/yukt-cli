@@ -4,7 +4,9 @@ import {
   ConfigManager,
   FileCredentialStore,
   getSessionsDbPath,
+  isEnvVarReference,
   ProjectTrustStore,
+  ProviderConfig,
   resolveSecretValue,
 } from '@yukt/config';
 import { Database, ToolCallRecord } from '@yukt/storage';
@@ -16,6 +18,7 @@ import {
   OllamaProvider,
   NvidiaProvider,
   GenericOpenAIProvider,
+  LLMProvider,
   ModelRegistry,
   ProviderRegistry,
   ModelRouter,
@@ -143,6 +146,11 @@ export interface AppContext {
   traceLogger: SessionTraceLogger;
   compactContext: () => Promise<CompactResult>;
   clearContext: () => void;
+  connectProvider: (
+    providerId: string,
+    apiKey?: string,
+    opts?: { type?: ProviderConfig['type']; baseUrl?: string; name?: string },
+  ) => Promise<{ connected: boolean; modelsCount: number; message: string }>;
   shutdown: () => Promise<void>;
   // Factory for creating a fresh AgentContext per task
   createAgentContext: (
@@ -151,6 +159,74 @@ export interface AppContext {
     onStream: (content: string) => void,
     onPermissionRequest?: (tool: Tool, input: unknown, description: string) => Promise<'allow' | 'allow_session' | 'deny' | 'block'>
   ) => Promise<AgentContext>;
+}
+
+const BUILTIN_ENV_BY_TYPE: Record<ProviderConfig['type'], string | undefined> = {
+  openai: 'OPENAI_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+  groq: 'GROQ_API_KEY',
+  nvidia: 'NVIDIA_API_KEY',
+  'openai-compatible': undefined,
+  ollama: undefined,
+};
+
+const SUPPORTED_PROVIDER_TYPES = new Set<ProviderConfig['type']>([
+  'ollama',
+  'groq',
+  'nvidia',
+  'openai',
+  'anthropic',
+  'gemini',
+  'openai-compatible',
+]);
+
+function createProviderInstance(opts: {
+  id: string;
+  type: ProviderConfig['type'];
+  name?: string;
+  apiKey?: string;
+  baseUrl?: string;
+}): LLMProvider | undefined {
+  let provider: LLMProvider;
+  switch (opts.type) {
+    case 'anthropic':
+      if (!opts.apiKey) return undefined;
+      provider = new AnthropicProvider(opts.apiKey, opts.baseUrl);
+      break;
+    case 'openai':
+      if (!opts.apiKey) return undefined;
+      provider = new OpenAIProvider(opts.apiKey);
+      break;
+    case 'gemini':
+      if (!opts.apiKey) return undefined;
+      provider = new GeminiProvider(opts.apiKey, opts.baseUrl);
+      break;
+    case 'groq':
+      if (!opts.apiKey) return undefined;
+      provider = new GroqProvider(opts.apiKey);
+      break;
+    case 'nvidia':
+      if (!opts.apiKey) return undefined;
+      provider = new NvidiaProvider(opts.apiKey, opts.baseUrl);
+      break;
+    case 'openai-compatible':
+      if (!opts.baseUrl) return undefined;
+      provider = new GenericOpenAIProvider(opts.id, opts.name || opts.id, opts.baseUrl, opts.apiKey || '');
+      break;
+    case 'ollama': {
+      const defaultOllamaUrl = `${process.env.OLLAMA_URL || 'http://localhost:11434'}/v1`;
+      provider = new OllamaProvider(opts.baseUrl || defaultOllamaUrl);
+      break;
+    }
+    default:
+      return undefined;
+  }
+  provider.id = opts.id;
+  if (opts.name) {
+    provider.name = opts.name;
+  }
+  return provider;
 }
 
 export async function bootstrap(options: BootstrapOptions): Promise<AppContext> {
@@ -285,40 +361,14 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
       getKey(`${pc.type.toUpperCase().replace(/-/g, '_')}_API_KEY`, pc.id);
 
     try {
-      let provider;
-      switch (pc.type) {
-        case 'anthropic':
-          if (!apiKey) continue;
-          provider = new AnthropicProvider(apiKey, pc.baseUrl);
-          break;
-        case 'openai':
-          if (!apiKey) continue;
-          provider = new OpenAIProvider(apiKey);
-          break;
-        case 'gemini':
-          if (!apiKey) continue;
-          provider = new GeminiProvider(apiKey, pc.baseUrl);
-          break;
-        case 'groq':
-          if (!apiKey) continue;
-          provider = new GroqProvider(apiKey);
-          break;
-        case 'nvidia':
-          if (!apiKey) continue;
-          provider = new NvidiaProvider(apiKey, pc.baseUrl);
-          break;
-        case 'openai-compatible':
-          if (!pc.baseUrl) continue;
-          provider = new GenericOpenAIProvider(pc.id, pc.name, pc.baseUrl, apiKey || '');
-          break;
-        case 'ollama':
-          provider = new OllamaProvider(pc.baseUrl || 'http://localhost:11434/v1');
-          break;
-        default:
-          continue;
-      }
-      provider.id = pc.id;
-      provider.name = pc.name || provider.name;
+      const provider = createProviderInstance({
+        id: pc.id,
+        type: pc.type,
+        name: pc.name,
+        apiKey,
+        baseUrl: pc.baseUrl,
+      });
+      if (!provider) continue;
       await provider.initialize();
       if (await provider.isAvailable()) {
         providerRegistry.register(provider);
@@ -523,13 +573,100 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     });
   };
 
+  const connectProvider = async (
+    providerId: string,
+    apiKey?: string,
+    opts?: { type?: ProviderConfig['type']; baseUrl?: string; name?: string },
+  ): Promise<{ connected: boolean; modelsCount: number; message: string }> => {
+    const normalizedId = providerId.trim();
+    const existingCfg = configManager.getProvider(normalizedId) ?? projectConfig.providers.find((p) => p.id === normalizedId);
+    const providerType = (opts?.type ?? existingCfg?.type ?? normalizedId) as ProviderConfig['type'];
+
+    if (!SUPPORTED_PROVIDER_TYPES.has(providerType)) {
+      return {
+        connected: false,
+        modelsCount: 0,
+        message: `Unsupported provider "${normalizedId}". Supported: openai, anthropic, gemini, groq, nvidia, ollama, openai-compatible.`,
+      };
+    }
+
+    const envVarName = BUILTIN_ENV_BY_TYPE[providerType];
+    const resolvedKey =
+      resolveSecretValue(apiKey) ||
+      credentials.get(normalizedId) ||
+      (envVarName ? process.env[envVarName] : undefined);
+
+    if (providerType !== 'ollama' && providerType !== 'openai-compatible' && !resolvedKey) {
+      if (apiKey && isEnvVarReference(apiKey)) {
+        return {
+          connected: false,
+          modelsCount: 0,
+          message: `Saved reference \`${apiKey}\`, but that environment variable is not set in this shell. Export it and restart yukt.`,
+        };
+      }
+      return {
+        connected: false,
+        modelsCount: 0,
+        message: `Missing API key for ${normalizedId}.`,
+      };
+    }
+
+    const provider = createProviderInstance({
+      id: normalizedId,
+      type: providerType,
+      name: opts?.name ?? existingCfg?.name,
+      apiKey: resolvedKey,
+      baseUrl: opts?.baseUrl ?? existingCfg?.baseUrl,
+    });
+
+    if (!provider) {
+      return {
+        connected: false,
+        modelsCount: 0,
+        message: `Could not configure provider "${normalizedId}" (missing required base URL or API key).`,
+      };
+    }
+
+    try {
+      await provider.initialize();
+      const available = await provider.isAvailable();
+      if (!available) {
+        return {
+          connected: false,
+          modelsCount: 0,
+          message: `Credentials saved for ${normalizedId}, but connectivity check failed. Verify your API key or network and run \`/provider\`.`,
+        };
+      }
+      providerRegistry.register(provider);
+      await modelRegistry.refreshFromProviders(providerRegistry);
+      const modelsCount = modelRegistry.findByProvider(provider.id).length;
+      return {
+        connected: true,
+        modelsCount,
+        message: `Connected ${provider.name} (${modelsCount} models loaded). Use \`/models\` to select a model.`,
+      };
+    } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const withoutLiteralKey =
+        resolvedKey && resolvedKey.length >= 4
+          ? rawMsg.split(resolvedKey).join('[REDACTED_KEY]')
+          : rawMsg;
+      return {
+        connected: false,
+        modelsCount: 0,
+        message: `Credentials saved for ${normalizedId}, but connection failed: ${safetyLayer.validateOutput(withoutLiteralKey)}`,
+      };
+    }
+  };
+
   const createAgentContext = async (
     userRequest: string,
     signal: AbortSignal,
     onStream: (content: string) => void,
     onPermissionRequest?: (tool: Tool, input: unknown, description: string) => Promise<'allow' | 'allow_session' | 'deny' | 'block'>
   ): Promise<AgentContext> => {
-    const preferredModel = options.model || projectConfig.defaultModel;
+    safetyLayer.resetTaskBudget();
+    const preferredModel = options.model || configManager.getDefaultModel() || projectConfig.defaultModel;
     const { provider, model } = await modelRouter.route({
       taskComplexity: 'moderate',
       requiresTools: true,
@@ -643,6 +780,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     traceLogger,
     compactContext,
     clearContext,
+    connectProvider,
     shutdown,
     createAgentContext,
   };

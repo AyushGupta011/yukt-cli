@@ -44,6 +44,8 @@ Thumbs.db
 
 # scratch work
 scratch/
+ci-logs/
+eval-report-*.json
 apps/cli/README.md
 apps/cli/LICENSE
 apps/cli/.prepack-package.json.bak

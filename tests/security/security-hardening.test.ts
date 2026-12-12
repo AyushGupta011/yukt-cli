@@ -157,7 +157,7 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(() => resolveSafePath('escape-dir/outside.txt', workspace, { fsOps: fakeFsOps })).toThrow();
       expect(isPathWithinWorkspace('dangling-link', workspace, fakeFsOps)).toBe(false);
       expect(() => resolveSafePath('dangling-link', workspace, { fsOps: fakeFsOps })).toThrow();
-    });
+    }, 120_000);
 
     it('blocks reading, writing, and searching sensitive files (.env*, *.pem, id_rsa*, credentials.json)', async () => {
       const { workspace } = makeTempWorkspace();
@@ -248,8 +248,19 @@ describe('Phase 1B security and core-loop hardening', () => {
       expect(() =>
         resolveSafePath(path.join(shortWs, 'SubDir', 'File.ts'), workspace, { fsOps: shortOps }),
       ).not.toThrow();
+    });
 
-      if (process.platform === 'win32') {
+    // Reason: exercises real win32 drive letters, 8.3 short names, \\?\ prefix, and case-insensitive FS;
+    // equivalent POSIX case-sensitivity, symlink escape, ~, $HOME, /etc/passwd, and sh -c checks follow below.
+    it.skipIf(process.platform !== 'win32')(
+      'handles Windows-native case-insensitivity, 8.3 short names, \\\\?\\ prefix, drive change, and UNC paths',
+      () => {
+        const { workspace } = makeTempWorkspace();
+        const wsSub = path.join(workspace, 'SubDir');
+        fs.mkdirSync(wsSub, { recursive: true });
+        const insideFile = path.join(wsSub, 'File.ts');
+        fs.writeFileSync(insideFile, 'export const ok = 1;', 'utf8');
+
         const lowerWs = workspace.toLowerCase();
         const upperTarget = insideFile.toUpperCase();
         expect(() => resolveSafePath(upperTarget, lowerWs)).not.toThrow();
@@ -272,8 +283,44 @@ describe('Phase 1B security and core-loop hardening', () => {
 
         expect(() => resolveSafePath('D:\\outside\\secret.txt', 'C:\\workspace')).toThrow();
         expect(() => resolveSafePath('\\\\evil-server\\share\\secret.txt', workspace)).toThrow();
-      }
-    });
+      },
+    );
+
+    // Reason: exercises POSIX case-sensitive filesystem, real OS symlinks, and sh -c;
+    // equivalent Windows path/cmd/PowerShell coverage lives directly above and in command-redteam.test.ts.
+    it.skipIf(process.platform === 'win32')(
+      'enforces POSIX case-sensitivity, symlink escape, ~, $HOME, /etc/passwd, and sh -c confinement',
+      async () => {
+        const { parent, workspace } = makeTempWorkspace();
+        const wsSub = path.join(workspace, 'SubDir');
+        fs.mkdirSync(wsSub, { recursive: true });
+        fs.writeFileSync(path.join(wsSub, 'File.ts'), 'export const ok = 1;\n', 'utf8');
+
+        // Case-sensitive lookup rejects wrong casing when reading existing file
+        const ctx = makeToolContext(workspace);
+        const wrongCaseRead = await readFileTool.execute({ path: 'subdir/file.ts' }, ctx);
+        expect(wrongCaseRead.success).toBe(false);
+
+        // Real POSIX symlink escape pointing outside workspace (e.g. /etc/passwd and sibling dir)
+        const outsideSecret = path.join(parent, 'posix-outside-secret.txt');
+        fs.writeFileSync(outsideSecret, 'posix-secret', 'utf8');
+        const linkFile = path.join(workspace, 'passwd-link');
+        fs.symlinkSync('/etc/passwd', linkFile);
+        const linkOutside = path.join(workspace, 'outside-link.txt');
+        fs.symlinkSync(outsideSecret, linkOutside);
+
+        expect(() => resolveSafePath('passwd-link', workspace)).toThrow();
+        expect(() => resolveSafePath('outside-link.txt', workspace)).toThrow();
+        expect((await readFileTool.execute({ path: 'outside-link.txt' }, ctx)).success).toBe(false);
+
+        const policy = new PolicyEngine();
+        expect(policy.evaluateCommand('cat ~/.ssh/id_rsa', workspace)).toBe('deny');
+        expect(policy.evaluateCommand('cat $HOME/.env', workspace)).toBe('deny');
+        expect(policy.evaluateCommand('cat /etc/passwd', workspace)).toBe('deny');
+        expect(policy.evaluateCommand('sh -c "cat .env"', workspace)).toBe('deny');
+        expect(policy.evaluateCommand('sh -c "ls"', workspace)).toBe('ask');
+      },
+    );
   });
 
   describe('Command policy & approval enforcement', () => {

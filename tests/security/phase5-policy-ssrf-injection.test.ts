@@ -151,6 +151,7 @@ describe('Phase 5 Security: policy.yaml, SSRF web_fetch, and prompt-injection ta
 
     it('forces prompt in edit mode when an explicit policy.yaml rule says ask', async () => {
       const ws = makeTempDir('yukt-pol-edit-');
+      const cfg = makeTempDir('yukt-pol-edit-cfg-');
       fs.mkdirSync(path.join(ws, '.yukt'), { recursive: true });
       fs.writeFileSync(
         path.join(ws, '.yukt', 'policy.yaml'),
@@ -158,7 +159,7 @@ describe('Phase 5 Security: policy.yaml, SSRF web_fetch, and prompt-injection ta
         'utf8',
       );
 
-      const engine = PolicyEngine.fromWorkspace({ workspaceDir: ws });
+      const engine = PolicyEngine.fromWorkspace({ workspaceDir: ws, configDir: cfg });
       const gateway = new ToolGateway(engine);
       gateway.register(writeFileTool);
 

@@ -184,6 +184,83 @@ describe('edit_file and write_file (HIGH-05)', () => {
     expect(res.output).toContain('+const label = "$& $1 $$ $\'";');
   });
 
+  it('edit_file matches LF oldText against CRLF files while preserving CRLF line endings', async () => {
+    const ws = makeTempWorkspace();
+    const filePath = path.join(ws, 'crlf.js');
+    await fsp.writeFile(filePath, 'export function a() {\r\n  return 1;\r\n}\r\n', 'utf8');
+    const ctx = makeContext({ workspaceDir: ws });
+
+    const res = await editFileTool.execute(
+      {
+        path: 'crlf.js',
+        edits: [
+          {
+            oldText: 'export function a() {\n  return 1;\n}',
+            newText: 'export function a() {\n  return 2;\n}',
+          },
+        ],
+      },
+      ctx,
+    );
+
+    expect(res.success).toBe(true);
+    expect(await fsp.readFile(filePath, 'utf8')).toBe('export function a() {\r\n  return 2;\r\n}\r\n');
+  });
+
+  it('edit_file rejects ambiguous LF oldText occurring twice in a CRLF file and leaves the file unchanged', async () => {
+    const ws = makeTempWorkspace();
+    const filePath = path.join(ws, 'crlf-dup.js');
+    const original = 'function dup() {\r\n  return 1;\r\n}\r\n\r\nfunction dup() {\r\n  return 1;\r\n}\r\n';
+    await fsp.writeFile(filePath, original, 'utf8');
+    const ctx = makeContext({ workspaceDir: ws });
+
+    const res = await editFileTool.execute(
+      {
+        path: 'crlf-dup.js',
+        edits: [
+          {
+            oldText: 'function dup() {\n  return 1;\n}',
+            newText: 'function dup() {\n  return 2;\n}',
+          },
+        ],
+      },
+      ctx,
+    );
+
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/matched 2 times/i);
+    expect(await fsp.readFile(filePath, 'utf8')).toBe(original);
+  });
+
+  it('edit_file writes $&, $1, and $$ literally when replacing LF oldText in a CRLF file and preserves CRLF', async () => {
+    const ws = makeTempWorkspace();
+    const filePath = path.join(ws, 'crlf-dollar.js');
+    await fsp.writeFile(
+      filePath,
+      'const a = "OLD";\r\nconst b = "KEEP";\r\n',
+      'utf8',
+    );
+    const ctx = makeContext({ workspaceDir: ws });
+
+    const res = await editFileTool.execute(
+      {
+        path: 'crlf-dollar.js',
+        edits: [
+          {
+            oldText: 'const a = "OLD";\nconst b = "KEEP";',
+            newText: 'const a = "$& $1 $$";\nconst b = "KEEP";',
+          },
+        ],
+      },
+      ctx,
+    );
+
+    expect(res.success).toBe(true);
+    expect(await fsp.readFile(filePath, 'utf8')).toBe(
+      'const a = "$& $1 $$";\r\nconst b = "KEEP";\r\n',
+    );
+  });
+
   it('write_file returns diff/summary, refuses sensitive paths, and respects mustNotExist', async () => {
     const ws = makeTempWorkspace();
     const ctx = makeContext({ workspaceDir: ws });

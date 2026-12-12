@@ -48,8 +48,9 @@ export class ModelRegistry {
           this.register(m);
         }
       } catch (err) {
-        // Skip provider if model listing fails during refresh
-        console.warn(`Failed to refresh models from ${provider.name}:`, err);
+        // Skip provider if model listing fails during refresh (avoid logging raw error objects/headers)
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`Failed to refresh models from ${provider.name}: ${msg}`);
       }
     }
   }

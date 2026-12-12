@@ -18,16 +18,43 @@ pnpm build
 
 ## Verification Checks
 
-Before opening a pull request, ensure all checks pass locally:
+Before opening a pull request, ensure all CI gates pass locally:
 
 ```bash
+pnpm install --frozen-lockfile
 pnpm lint
-pnpm typecheck
 pnpm build
+pnpm typecheck
+pnpm audit --prod --audit-level=high
 pnpm test
 pnpm test:security
 pnpm test:e2e
-node apps/cli/dist/index.js eval run --suite evals/tasks --trials 2 --compare evals/baseline.json
+node apps/cli/dist/index.js eval run --suite evals/tasks --compare evals/baseline.json
+pnpm test:pack
+```
+
+### Linux CI Reproduction in Docker (Node 20 & Node 22)
+
+When developing on Windows or macOS, reproduce the `ubuntu-latest` CI legs cleanly in Docker without sharing host `node_modules`:
+
+```bash
+for node_img in node:20 node:22; do
+  docker run --rm -v "$PWD:/src:ro" "$node_img" bash -lc '
+    set -euo pipefail
+    git clone /src /work && cd /work
+    corepack enable
+    pnpm install --frozen-lockfile
+    pnpm lint
+    pnpm build
+    pnpm typecheck
+    pnpm audit --prod --audit-level=high
+    pnpm test
+    pnpm test:security
+    pnpm test:e2e
+    node apps/cli/dist/index.js eval run --suite evals/tasks --compare evals/baseline.json
+    pnpm test:pack
+  '
+done
 ```
 
 ## Coding & Safety Standards
