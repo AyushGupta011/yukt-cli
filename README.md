@@ -2,7 +2,7 @@
 
 **Safety-first, multi-provider, measurable terminal coding agent built in TypeScript.**
 
-![Yukt CLI Demo](https://placehold.co/960x480/0f172a/e2e8f0?text=Yukt+CLI+Demo+GIF+Placeholder)
+![Yukt CLI Demo](./apps/cli/assets/yukt-cli-demo.png)
 
 Yukt is a terminal coding intelligence CLI featuring a bounded tool loop, declarative YAML permission policies, workspace & shell sandboxing, SQLite session persistence with safe `/undo`, context compaction, MCP tool integration, and a built-in deterministic evaluation harness.
 
