@@ -9,18 +9,13 @@ export interface CommandOption {
 }
 
 export const COMMANDS: CommandOption[] = [
-  { label: '/agents', description: 'Switch agent', value: '/agents' },
+  { label: '/agents', description: 'List agents and roles', value: '/agents' },
+  { label: '/clear', description: 'Clear context', value: '/clear' },
   { label: '/compact', description: 'Compact session', value: '/compact' },
   { label: '/connect', description: 'Connect provider', value: '/connect' },
-  { label: '/copy', description: 'Copy session transcript', value: '/copy' },
-  { label: '/debug', description: 'View debug info', value: '/debug' },
-  { label: '/diff', description: 'Open diff viewer', value: '/diff' },
-  { label: '/editor', description: 'Open editor', value: '/editor' },
+  { label: '/diff', description: 'Show session workspace diff', value: '/diff' },
   { label: '/exit', description: 'Exit the app', value: '/exit' },
-  { label: '/export', description: 'Export session transcript', value: '/export' },
-  { label: '/fork', description: 'Fork session', value: '/fork' },
-  { label: '/models', description: 'Switch model', value: '/models' },
-  { label: '/clear', description: 'Clear context', value: '/clear' },
+  { label: '/models', description: 'List available models', value: '/models' },
 ];
 
 interface CommandPaletteProps {

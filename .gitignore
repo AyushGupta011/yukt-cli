@@ -44,3 +44,6 @@ Thumbs.db
 
 # scratch work
 scratch/
+apps/cli/README.md
+apps/cli/LICENSE
+apps/cli/.prepack-package.json.bak

@@ -3,9 +3,9 @@ export default defineConfig({
   entry: ['src/index.ts'],
   format: ['esm'],
   clean: true,
-  sourcemap: true,
+  sourcemap: false,
   target: 'node20',
-  external: ['react'],
+  noExternal: [/^@yukt\//],
   banner: {
     js: '#!/usr/bin/env node',
   },

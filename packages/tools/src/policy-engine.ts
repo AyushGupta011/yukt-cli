@@ -439,6 +439,9 @@ function isReadOnlySegmentAllowed(segment: string, workspaceDir?: string): Polic
 
   if (cmd === 'git') {
     const sub = args[0]?.toLowerCase();
+    if (sub === 'push' || args.some((a, i) => !a.startsWith('-') && a.toLowerCase() === 'push' && (i === 0 || !args[i - 1]?.startsWith('-')))) {
+      return 'deny';
+    }
     if (sub === 'status' || sub === 'diff' || sub === 'log') {
       const rest = args.slice(1);
       const unsafeFlags = ['--ext-diff', '--exec', '--output', '-c'];
