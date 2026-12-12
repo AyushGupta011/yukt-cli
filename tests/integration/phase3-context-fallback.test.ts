@@ -207,6 +207,7 @@ describe('Phase 3B AgentRuntime compaction and fallback integration', () => {
         configDir: path.join(tmp, '.yukt-home'),
         provider: 'local-compact',
         model: 'mock-chat',
+        trust: true,
       });
       const events: YuktEvent[] = [];
       app.eventBus.on('context.updated', (e) => events.push(e));

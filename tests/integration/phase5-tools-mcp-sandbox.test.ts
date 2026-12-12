@@ -286,25 +286,43 @@ await server.connect(transport);
     expect(fs.existsSync(markerFile)).toBe(false);
   });
 
-  it('executes `yukt policy check "<command>" --json` via CLI to explain .yukt/policy.yaml decisions', async () => {
+  it('executes `yukt policy check "<command>" --json` via CLI to explain tighten-only .yukt/policy.yaml decisions', async () => {
     const ws = makeTempDir('yukt-pol-cli-ws-');
     const cfg = makeTempDir('yukt-pol-cli-cfg-');
     fs.mkdirSync(path.join(ws, '.yukt'), { recursive: true });
     fs.writeFileSync(
       path.join(ws, '.yukt', 'policy.yaml'),
-      'rules:\n  - tool: execute_command\n    command: "pnpm test*"\n    action: allow\n    reason: Tests allowed by repo policy\n',
+      [
+        'rules:',
+        '  - tool: execute_command',
+        '    command: "pnpm test*"',
+        '    action: allow',
+        '    reason: Project allow must not loosen default ask',
+        '  - tool: execute_command',
+        '    command: "cat *"',
+        '    action: ask',
+        '    reason: Reads require confirmation in this repo',
+      ].join('\n'),
       'utf8',
     );
 
     const cliEntry = path.resolve(process.cwd(), 'apps/cli/dist/index.js');
-    const { stdout } = await execFileAsync(
+    const looseRes = await execFileAsync(
       process.execPath,
       [cliEntry, 'policy', 'check', 'pnpm test', '--directory', ws, '--json'],
       { env: { ...process.env, YUKT_CONFIG_DIR: cfg } },
     );
-    const parsed = JSON.parse(stdout) as { decision: string; source: string; reason: string };
-    expect(parsed.decision).toBe('allow');
+    const looseParsed = JSON.parse(looseRes.stdout) as { decision: string; source: string; reason: string };
+    expect(looseParsed.decision).toBe('ask');
+
+    const tightRes = await execFileAsync(
+      process.execPath,
+      [cliEntry, 'policy', 'check', 'cat package.json', '--directory', ws, '--json'],
+      { env: { ...process.env, YUKT_CONFIG_DIR: cfg } },
+    );
+    const parsed = JSON.parse(tightRes.stdout) as { decision: string; source: string; reason: string };
+    expect(parsed.decision).toBe('ask');
     expect(parsed.source).toBe('project');
-    expect(parsed.reason).toContain('Tests allowed by repo policy');
+    expect(parsed.reason).toContain('Reads require confirmation in this repo');
   });
 });
