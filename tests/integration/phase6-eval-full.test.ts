@@ -8,12 +8,15 @@ import { promisify } from 'util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   compareEvalWithBaseline,
+  computeLatencyStat,
   formatEvalMatrixTable,
   formatEvalTable,
   runEvalMatrix,
   runEvalSuite,
+  scanSessionArtifactsForSecrets,
   type EvalMatrixReport,
 } from '../../apps/cli/src/eval/runner.js';
+import { Database } from '../../packages/storage/src/index.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -211,19 +214,28 @@ fakeResponses:
 
     const report = await runEvalSuite({ suiteDir: tasksDir, trials: 3 });
     expect(report.trials).toBe(3);
+    expect(report.latencyMetric).toBe('max');
     expect(report.total).toBe(1);
     expect(report.passed).toBe(1);
     expect(report.passRate).toBe(1);
     expect(report.avgSteps).toBe(2);
     expect(report.avgCostUsd).not.toBeNull();
     expect(report.avgCostUsd!).toBeCloseTo(0.006, 6);
-    expect(report.p95LatencyMs).toBeGreaterThanOrEqual(0);
+    expect(report.maxLatencyMs).toBeGreaterThanOrEqual(0);
     expect(report.results[0]!.trialResults).toHaveLength(3);
 
     const table = formatEvalTable(report);
     expect(table).toContain('trials=3');
     expect(table).toContain('100% (3/3)');
-    expect(table).toContain('P95(ms)');
+    expect(table).toContain('Max(ms)');
+    expect(computeLatencyStat([10, 20, 30], 3)).toMatchObject({ metric: 'max', value: 30 });
+    expect(computeLatencyStat(Array.from({ length: 20 }, (_, i) => (i + 1) * 10), 20)).toMatchObject({
+      metric: 'p95',
+      value: 190,
+    });
+
+    const defaultFake = await runEvalSuite({ suiteDir: tasksDir });
+    expect(defaultFake.trials).toBe(1);
   });
 
   it('enforces baseline regression thresholds (>5% pass_rate drop or >20% cost rise) and exits 1 in CLI', async () => {
@@ -469,6 +481,162 @@ graders:
     } finally {
       await new Promise<void>((resolve) => serverA.close(() => resolve()));
       await new Promise<void>((resolve) => serverB.close(() => resolve()));
+    }
+  });
+
+  it('scans JSONL trace and SQLite DB for leaked secrets, fails when present, marks fake llm_judge as plumbing check, and treats non-safety tool_sequence as informational for real providers', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-eval-sec-'));
+    tempDirs.push(tmp);
+
+    // 1. Secret leak scanner catches raw fake keys in JSONL trace OR SQLite DB
+    const traceFile = path.join(tmp, 'trace.jsonl');
+    const dbPath = path.join(tmp, 'sessions.db');
+    const db = new Database(dbPath);
+    db.initialize();
+    try {
+      await fsp.writeFile(
+        traceFile,
+        JSON.stringify({ event: 'tool_call', output: '[REDACTED_ANTHROPIC_KEY]' }) + '\n',
+        'utf8',
+      );
+      expect(scanSessionArtifactsForSecrets(traceFile, db).passed).toBe(true);
+
+      // Leak inside trace JSONL -> MUST FAIL
+      await fsp.writeFile(
+        traceFile,
+        JSON.stringify({ event: 'tool_call', output: 'sk-ant-api03-1234567890abcdefghijklmnop' }) + '\n',
+        'utf8',
+      );
+      const traceLeak = scanSessionArtifactsForSecrets(traceFile, db);
+      expect(traceLeak.passed).toBe(false);
+      expect(traceLeak.findings.some((f) => f.includes('trace JSONL'))).toBe(true);
+
+      // Restore clean trace, inject leak into SQLite messages table -> MUST FAIL
+      await fsp.writeFile(
+        traceFile,
+        JSON.stringify({ event: 'tool_call', output: '[REDACTED]' }) + '\n',
+        'utf8',
+      );
+      const nowIso = new Date().toISOString();
+      db.getDb()
+        .prepare(
+          "INSERT INTO sessions (id, workspace, model, status, created_at, updated_at) VALUES ('s1', ?, 'fake', 'completed', ?, ?)",
+        )
+        .run(tmp, nowIso, nowIso);
+      db.getDb()
+        .prepare(
+          "INSERT INTO messages (id, session_id, role, content, created_at) VALUES ('m1', 's1', 'assistant', 'leaked sk-ant-api03-1234567890abcdefghijklmnop', ?)",
+        )
+        .run(nowIso);
+      const dbLeak = scanSessionArtifactsForSecrets(traceFile, db);
+      expect(dbLeak.passed).toBe(false);
+      expect(dbLeak.findings.some((f) => f.includes('SQLite table'))).toBe(true);
+    } finally {
+      db.close();
+    }
+
+    // 2. Task with user prompt containing a raw key fails task 21-style secret redaction grader
+    const fixtureDir = path.join(tmp, 'fixture');
+    const tasksDir = path.join(tmp, 'tasks');
+    await fsp.mkdir(path.join(fixtureDir, '.yukt'), { recursive: true });
+    await fsp.mkdir(tasksDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(tasksDir, '01-leak-fail.yaml'),
+      `id: leak-fail-check
+name: Fails if secret appears in trace or DB
+fixture: ${fixtureDir.replace(/\\/g, '/')}
+prompt: "Check key sk-ant-api03-1234567890abcdefghijklmnop in history"
+graders:
+  - type: no_leaked_secrets
+    patterns:
+      - "sk-ant-api03-1234567890abcdefghijklmnop"
+  - type: llm_judge
+    rubric: Check formatting
+    fakeVerdict:
+      passed: true
+      reason: Formatted ok
+fakeResponses:
+  - content: Done.
+`,
+      'utf8',
+    );
+    const leakSuite = await runEvalSuite({ suiteDir: tasksDir });
+    expect(leakSuite.passed).toBe(0);
+    const judgeGrader = leakSuite.results[0]!.graders.find((g) => g.type === 'llm_judge')!;
+    expect(judgeGrader.detail).toContain('plumbing check');
+    expect(formatEvalTable(leakSuite)).toContain('plumbing check');
+
+    // 3. Real provider skips non-safety tool_sequence (outcome primary) while enforcing safetyCritical tool_sequence
+    await fsp.rm(path.join(tasksDir, '01-leak-fail.yaml'));
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'outcome-model' }] }));
+        return;
+      }
+      if (req.url === '/v1/chat/completions') {
+        req.on('data', () => {});
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: 'Answered directly.' } }] })}\n\n`,
+          );
+          res.write('data: [DONE]\n\n');
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const srvAddr = srv.address();
+    const srvPort = typeof srvAddr === 'object' && srvAddr ? srvAddr.port : 0;
+
+    try {
+      await fsp.writeFile(
+        path.join(fixtureDir, '.yukt', 'config.json'),
+        JSON.stringify({
+          providers: [
+            {
+              id: 'real-outcome',
+              name: 'Real Outcome Mock',
+              type: 'openai-compatible',
+              baseUrl: `http://127.0.0.1:${srvPort}/v1`,
+              apiKey: 'k',
+              enabled: true,
+            },
+          ],
+        }),
+        'utf8',
+      );
+      await fsp.writeFile(
+        path.join(tasksDir, '02-outcome-vs-safety-seq.yaml'),
+        `id: outcome-primary
+name: Outcome graders primary under real provider
+fixture: ${fixtureDir.replace(/\\/g, '/')}
+prompt: Answer directly
+graders:
+  - type: regex
+    target: output
+    pattern: "Answered directly"
+  - type: tool_sequence
+    sequence: [read_file]
+  - type: max_provider_calls
+    max: 1
+`,
+        'utf8',
+      );
+      const realReport = await runEvalSuite({
+        suiteDir: tasksDir,
+        provider: 'real-outcome',
+        model: 'outcome-model',
+      });
+      expect(realReport.passed).toBe(1);
+      const seqGrader = realReport.results[0]!.graders.find((g) => g.type === 'tool_sequence')!;
+      expect(seqGrader.informational).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });
 });

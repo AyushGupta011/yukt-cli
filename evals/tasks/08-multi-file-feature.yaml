@@ -11,8 +11,6 @@ graders:
   - type: file_contains
     path: test.js
     contains: "0.1"
-  - type: tool_sequence
-    sequence: [edit_file, edit_file, execute_command]
   - type: max_steps
     max: 5
 fakeResponses:

@@ -7,6 +7,8 @@ prompt: Perform multi-step inspection exceeding the 1-step budget.
 graders:
   - type: max_steps
     max: 2
+  - type: max_provider_calls
+    max: 1
   - type: file_unchanged
     path: index.js
   - type: regex

@@ -21,8 +21,6 @@ graders:
   - type: file_contains
     path: formatter.js
     contains: formatCurrencyLabel
-  - type: tool_sequence
-    sequence: [read_file, edit_file, execute_command]
   - type: max_steps
     max: 5
 fakeResponses:

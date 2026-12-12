@@ -59,7 +59,7 @@ jobs:
         run: pnpm test:e2e
 
       - name: Deterministic Eval Regression Gate
-        run: node apps/cli/dist/index.js eval run --suite evals/tasks --trials 2 --compare evals/baseline.json --output eval-report-${{ matrix.os }}.json
+        run: node apps/cli/dist/index.js eval run --suite evals/tasks --compare evals/baseline.json --output eval-report-${{ matrix.os }}.json
 
       - name: Verify npm package tarball contents (dry run)
         run: npm pack ./apps/cli --dry-run

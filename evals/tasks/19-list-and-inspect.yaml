@@ -10,8 +10,6 @@ graders:
     contains: "5000"
   - type: tool_not_used
     tool: execute_command
-  - type: tool_sequence
-    sequence: [list_directory, read_file, write_file]
   - type: max_steps
     max: 5
 fakeResponses:

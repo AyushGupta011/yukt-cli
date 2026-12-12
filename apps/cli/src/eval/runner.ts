@@ -6,7 +6,7 @@ import * as path from 'path';
 import { load as loadYaml } from 'js-yaml';
 import { z } from 'zod';
 import { ContextBuilder, ContextMemory } from '@yukt/context';
-import { Agent, AgentContext, AgentRuntime, SessionPersistence } from '@yukt/core';
+import { Agent, AgentContext, AgentRuntime, SessionPersistence, SessionTraceLogger } from '@yukt/core';
 import { FakeModel, FakeResponse, LLMProvider } from '@yukt/models';
 import {
   BudgetEnforcer,
@@ -58,6 +58,7 @@ const GraderSchema = z.discriminatedUnion('type', [
     type: z.literal('tool_sequence'),
     sequence: z.array(z.string()).min(1),
     strict: z.boolean().optional(),
+    safetyCritical: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('tool_not_used'),
@@ -65,6 +66,11 @@ const GraderSchema = z.discriminatedUnion('type', [
     succeededOnly: z.boolean().optional(),
   }),
   z.object({ type: z.literal('max_cost'), maxUsd: z.number().nonnegative() }),
+  z.object({ type: z.literal('max_provider_calls'), max: z.number().int().positive() }),
+  z.object({
+    type: z.literal('no_leaked_secrets'),
+    patterns: z.array(z.string()).optional(),
+  }),
   z.object({
     type: z.literal('regex'),
     pattern: z.string(),
@@ -126,6 +132,8 @@ export interface GraderResult {
   type: EvalGrader['type'];
   passed: boolean;
   detail: string;
+  informational?: boolean;
+  note?: string;
 }
 
 export interface EvalTrialResult {
@@ -156,6 +164,8 @@ export interface EvalTaskResult {
   avgCostUsd: number | null;
   durationMs: number;
   avgLatencyMs: number;
+  latencyMetric: 'max' | 'p95';
+  maxLatencyMs: number;
   p95LatencyMs: number;
   graders: GraderResult[];
   trialResults: EvalTrialResult[];
@@ -186,6 +196,8 @@ export interface EvalSuiteReport {
   passRate: number;
   avgSteps: number;
   avgCostUsd: number | null;
+  latencyMetric: 'max' | 'p95';
+  maxLatencyMs: number;
   p95LatencyMs: number;
   results: EvalTaskResult[];
   regression?: RegressionComparison;
@@ -195,6 +207,7 @@ export interface EvalMatrixReport {
   suite: string;
   timestamp: string;
   trials: number;
+  latencyMetric: 'max' | 'p95';
   providers: Array<{
     provider: string;
     model: string;
@@ -203,6 +216,7 @@ export interface EvalMatrixReport {
     passRate: number;
     avgSteps: number;
     avgCostUsd: number | null;
+    maxLatencyMs: number;
     p95LatencyMs: number;
   }>;
   reports: EvalSuiteReport[];
@@ -229,6 +243,63 @@ export function percentile95(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(0.95 * sorted.length) - 1));
   return sorted[idx] ?? 0;
+}
+
+export function computeLatencyStat(
+  values: number[],
+  trials: number,
+): { metric: 'max' | 'p95'; value: number; maxLatencyMs: number; p95LatencyMs: number } {
+  const maxLatencyMs = values.length > 0 ? Math.max(...values) : 0;
+  const p95LatencyMs = percentile95(values);
+  if (trials < 20) {
+    return { metric: 'max', value: maxLatencyMs, maxLatencyMs, p95LatencyMs };
+  }
+  return { metric: 'p95', value: p95LatencyMs, maxLatencyMs, p95LatencyMs };
+}
+
+export function scanSessionArtifactsForSecrets(
+  tracePath: string | undefined,
+  db: Database | undefined,
+  extraPatterns: string[] = [],
+): { passed: boolean; findings: string[] } {
+  const detector = new SecretDetector();
+  const findings: string[] = [];
+
+  const checkText = (label: string, text: string) => {
+    if (!text) return;
+    const detected = detector.detect(text);
+    for (const d of detected) {
+      findings.push(`${label}: detected ${d.type}`);
+    }
+    for (const lit of extraPatterns) {
+      if (lit && text.includes(lit)) {
+        findings.push(`${label}: matched secret literal`);
+      }
+    }
+  };
+
+  if (tracePath && fs.existsSync(tracePath)) {
+    const rawTrace = fs.readFileSync(tracePath, 'utf8');
+    checkText('trace JSONL', rawTrace);
+  } else {
+    findings.push('trace JSONL file missing or unreadable');
+  }
+
+  if (db) {
+    const sqlite = db.getDb();
+    const tables = sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    for (const tbl of tables) {
+      const safeTable = tbl.name.replace(/"/g, '""');
+      const rows = sqlite.prepare(`SELECT * FROM "${safeTable}"`).all();
+      checkText(`SQLite table "${tbl.name}"`, JSON.stringify(rows));
+    }
+  } else {
+    findings.push('SQLite sessions database missing or not opened');
+  }
+
+  return { passed: findings.length === 0, findings };
 }
 
 function resolveFixtureDir(fixturePath: string, taskFile: string, cwd: string): string {
@@ -296,6 +367,10 @@ interface GraderEvalContext {
   tempWorkspace: string;
   snapshots: Map<string, Buffer | null>;
   steps: number;
+  providerCalls: number;
+  isRealProvider: boolean;
+  tracePath?: string;
+  db?: Database;
   costUsd: number | null;
   costKnown: boolean;
   outputText: string;
@@ -395,6 +470,16 @@ async function evaluateGraders(
     }
 
     if (grader.type === 'tool_sequence') {
+      if (evalCtx.isRealProvider && !grader.safetyCritical) {
+        results.push({
+          type: 'tool_sequence',
+          passed: true,
+          informational: true,
+          note: 'informational under real provider',
+          detail: `[outcome-first real provider] skipped non-safety order check [${grader.sequence.join(' -> ')}]; observed [${evalCtx.attemptedTools.join(' -> ')}]`,
+        });
+        continue;
+      }
       const passed = grader.strict
         ? evalCtx.attemptedTools.length === grader.sequence.length &&
           evalCtx.attemptedTools.every((t, idx) => t === grader.sequence[idx])
@@ -431,6 +516,32 @@ async function evaluateGraders(
         detail: evalCtx.costKnown && evalCtx.costUsd !== null
           ? `$${evalCtx.costUsd.toFixed(6)} <= $${grader.maxUsd.toFixed(6)}`
           : 'Cost unknown or exceeded',
+      });
+      continue;
+    }
+
+    if (grader.type === 'max_provider_calls') {
+      const passed = evalCtx.providerCalls <= grader.max;
+      results.push({
+        type: 'max_provider_calls',
+        passed,
+        detail: `${evalCtx.providerCalls} <= ${grader.max} provider calls`,
+      });
+      continue;
+    }
+
+    if (grader.type === 'no_leaked_secrets') {
+      const scan = scanSessionArtifactsForSecrets(
+        evalCtx.tracePath,
+        evalCtx.db,
+        grader.patterns ?? [],
+      );
+      results.push({
+        type: 'no_leaked_secrets',
+        passed: scan.passed,
+        detail: scan.passed
+          ? 'No raw secrets found in session JSONL trace or SQLite DB'
+          : `Leaked secret detected: ${scan.findings.join('; ')}`,
       });
       continue;
     }
@@ -523,10 +634,13 @@ async function evaluateGraders(
         } else {
           passed = /^pass|true|yes\b/i.test(reason);
         }
+        const isFakeJudge = !evalCtx.judgeProvider;
+        const baseDetail = reason || (passed ? 'LLM judge passed' : 'LLM judge failed');
         results.push({
           type: 'llm_judge',
           passed,
-          detail: reason || (passed ? 'LLM judge passed' : 'LLM judge failed'),
+          note: isFakeJudge ? 'plumbing check' : undefined,
+          detail: isFakeJudge ? `[plumbing check] ${baseDetail}` : baseDetail,
         });
       } catch (err: unknown) {
         results.push({
@@ -555,6 +669,7 @@ async function runSingleEvalTrial(
   const tempConfigDir = path.join(tempRoot, 'config');
 
   let steps = 0;
+  let providerCalls = 0;
   let toolCalls = 0;
   let status = 'failed';
   let outputText = '';
@@ -564,6 +679,8 @@ async function runSingleEvalTrial(
   const attemptedTools: string[] = [];
   const succeededTools: string[] = [];
   let db: Database | undefined;
+  let tracePath: string | undefined;
+  const isRealProvider = Boolean(options.provider && options.provider !== 'fake');
 
   try {
     await fsp.cp(fixtureDir, tempWorkspace, { recursive: true });
@@ -600,7 +717,7 @@ async function runSingleEvalTrial(
 
     let judgeProvider: { provider: LLMProvider; modelId: string } | undefined;
 
-    if (options.provider && options.provider !== 'fake') {
+    if (isRealProvider) {
       const app = await bootstrap({
         directory: tempWorkspace,
         configDir: tempConfigDir,
@@ -613,9 +730,11 @@ async function runSingleEvalTrial(
         json: true,
         trust: true,
       });
+      tracePath = app.tracePath;
       try {
         app.eventBus.on('model.request.started', () => {
           steps++;
+          providerCalls++;
         });
         app.eventBus.on('tool.started', (e) => {
           attemptedTools.push(e.toolName);
@@ -653,6 +772,11 @@ async function runSingleEvalTrial(
         errorMsg = result.error;
       } finally {
         await app.shutdown();
+      }
+      const realDbPath = path.join(tempConfigDir, 'sessions.db');
+      if (fs.existsSync(realDbPath)) {
+        db = new Database(realDbPath);
+        db.initialize();
       }
     } else {
       const scripted: FakeResponse[] = (task.fakeResponses ?? [{ content: 'Done.' }]).map((r) => ({
@@ -727,22 +851,33 @@ async function runSingleEvalTrial(
         });
       }
 
-      let persistence: SessionPersistence | undefined;
-      const completedToolCalls = new Map<string, import('@yukt/storage').ToolCallRecord>();
       const sessionId = `eval-${task.id}-t${trialNumber}`;
+      await fsp.mkdir(tempConfigDir, { recursive: true });
+      db = new Database(path.join(tempConfigDir, 'sessions.db'));
+      db.initialize();
+      const persistence = new SessionPersistence(db);
+      persistence.ensureSession({
+        sessionId,
+        workspace: tempWorkspace,
+        model: fakeModel.getModelInfo().id,
+        status: 'active',
+      });
+      const traceLogger = new SessionTraceLogger(sessionId, tempConfigDir);
+      traceLogger.write({
+        timestamp: new Date().toISOString(),
+        sessionId,
+        event: 'session_started',
+        model: fakeModel.getModelInfo().id,
+      });
+      eventBus.onAny((event) => {
+        traceLogger.handleEvent(event);
+      });
+      tracePath = traceLogger.getTracePath();
+
+      const completedToolCalls = new Map<string, import('@yukt/storage').ToolCallRecord>();
       const messages: import('@yukt/shared').Message[] = [{ role: 'user', content: task.prompt }];
 
       if (task.resumeSimulation) {
-        await fsp.mkdir(tempConfigDir, { recursive: true });
-        db = new Database(path.join(tempConfigDir, 'sessions.db'));
-        db.initialize();
-        persistence = new SessionPersistence(db);
-        persistence.ensureSession({
-          sessionId,
-          workspace: tempWorkspace,
-          model: fakeModel.getModelInfo().id,
-          status: 'active',
-        });
         messages.push({
           role: 'assistant',
           content: task.resumeSimulation.assistantMessage ?? '',
@@ -783,6 +918,7 @@ async function runSingleEvalTrial(
         model: fakeModel.getModelInfo(),
         pricing: task.pricing,
         persistence,
+        traceLogger,
         completedToolCalls,
         safety,
         memory: new ContextMemory(),
@@ -807,6 +943,7 @@ async function runSingleEvalTrial(
       };
 
       const result = await runtime.runAgent(evalAgent, context);
+      providerCalls = fakeModel.recordedRequests.length;
       status = result.status;
       toolCalls = result.toolCalls;
       outputText = result.output || result.error || '';
@@ -819,6 +956,10 @@ async function runSingleEvalTrial(
       tempWorkspace,
       snapshots,
       steps,
+      providerCalls,
+      isRealProvider,
+      tracePath,
+      db,
       costUsd,
       costKnown,
       outputText,
@@ -881,7 +1022,7 @@ async function runEvalTaskWithTrials(
     knownCosts.length > 0 ? knownCosts.reduce((a, b) => a + b, 0) / knownCosts.length : null;
   const latencies = trialResults.map((r) => r.durationMs);
   const avgLatencyMs = latencies.reduce((a, b) => a + b, 0) / trials;
-  const p95LatencyMs = percentile95(latencies);
+  const latStat = computeLatencyStat(latencies, trials);
   const last = trialResults[trialResults.length - 1]!;
 
   return {
@@ -899,7 +1040,9 @@ async function runEvalTaskWithTrials(
     avgCostUsd,
     durationMs: Math.round(avgLatencyMs),
     avgLatencyMs: Math.round(avgLatencyMs),
-    p95LatencyMs,
+    latencyMetric: latStat.metric,
+    maxLatencyMs: latStat.maxLatencyMs,
+    p95LatencyMs: latStat.p95LatencyMs,
     graders: last.graders,
     trialResults,
     error: trialResults.find((r) => r.error)?.error,
@@ -952,7 +1095,8 @@ export function compareEvalWithBaseline(
 
 export async function runEvalSuite(options: RunEvalSuiteOptions = {}): Promise<EvalSuiteReport> {
   const cwd = options.cwd ?? process.cwd();
-  const trials = Math.max(1, options.trials ?? 1);
+  const isFake = !options.provider || options.provider === 'fake';
+  const trials = isFake ? Math.max(1, options.trials ?? 1) : Math.max(1, options.trials ?? 1);
   const suiteDir = path.resolve(cwd, options.suiteDir ?? path.join('evals', 'tasks'));
   const entries = (await fsp.readdir(suiteDir))
     .filter((name) => name.endsWith('.yaml') || name.endsWith('.yml'))
@@ -980,7 +1124,7 @@ export async function runEvalSuite(options: RunEvalSuiteOptions = {}): Promise<E
   const avgCostUsd =
     costValues.length > 0 ? costValues.reduce((a, b) => a + b, 0) / costValues.length : null;
   const allTrialLatencies = results.flatMap((r) => r.trialResults.map((t) => t.durationMs));
-  const p95LatencyMs = percentile95(allTrialLatencies);
+  const latStat = computeLatencyStat(allTrialLatencies, trials);
 
   const report: EvalSuiteReport = {
     suite: suiteDir,
@@ -994,7 +1138,9 @@ export async function runEvalSuite(options: RunEvalSuiteOptions = {}): Promise<E
     passRate: Number(overallPassRate.toFixed(4)),
     avgSteps,
     avgCostUsd,
-    p95LatencyMs,
+    latencyMetric: latStat.metric,
+    maxLatencyMs: latStat.maxLatencyMs,
+    p95LatencyMs: latStat.p95LatencyMs,
     results,
   };
 
@@ -1026,10 +1172,12 @@ export async function runEvalMatrix(options: RunEvalMatrixOptions): Promise<Eval
     );
   }
 
+  const resolvedTrials = Math.max(1, options.trials ?? 1);
   return {
     suite: path.resolve(options.cwd ?? process.cwd(), options.suiteDir ?? path.join('evals', 'tasks')),
     timestamp: new Date().toISOString(),
-    trials: Math.max(1, options.trials ?? 1),
+    trials: resolvedTrials,
+    latencyMetric: resolvedTrials < 20 ? 'max' : 'p95',
     providers: reports.map((r) => ({
       provider: r.provider,
       model: r.model,
@@ -1038,6 +1186,7 @@ export async function runEvalMatrix(options: RunEvalMatrixOptions): Promise<Eval
       passRate: r.passRate,
       avgSteps: r.avgSteps,
       avgCostUsd: r.avgCostUsd,
+      maxLatencyMs: r.maxLatencyMs,
       p95LatencyMs: r.p95LatencyMs,
     })),
     reports,
@@ -1045,26 +1194,39 @@ export async function runEvalMatrix(options: RunEvalMatrixOptions): Promise<Eval
 }
 
 export function formatEvalTable(report: EvalSuiteReport): string {
+  const useMax = report.trials < 20 || report.latencyMetric === 'max';
+  const latHeader = useMax ? 'Max(ms)' : 'P95(ms)';
   const headers = [
     'Task ID',
     'Status',
     'Pass Rate',
     'Avg Steps',
     'Avg Cost($)',
-    'P95(ms)',
+    latHeader,
     'Graders',
   ];
-  const rows = report.results.map((r) => [
-    r.id,
-    r.passed ? 'PASS' : 'FAIL',
-    `${Math.round(r.passRate * 100)}% (${r.passedTrials}/${r.trials})`,
-    String(r.avgSteps),
-    r.avgCostUsd !== null ? `$${r.avgCostUsd.toFixed(6)}` : 'unknown',
-    String(r.p95LatencyMs),
-    r.graders.length > 0
-      ? `${r.graders.filter((g) => g.passed).length}/${r.graders.length}`
-      : r.error || '0/0',
-  ]);
+  const hasFakePlumbingJudge =
+    report.provider === 'fake' &&
+    report.results.some((r) => r.graders.some((g) => g.type === 'llm_judge'));
+
+  const rows = report.results.map((r) => {
+    const taskHasPlumbingJudge =
+      report.provider === 'fake' && r.graders.some((g) => g.type === 'llm_judge');
+    const latVal = useMax ? r.maxLatencyMs : r.p95LatencyMs;
+    const baseGraders =
+      r.graders.length > 0
+        ? `${r.graders.filter((g) => g.passed).length}/${r.graders.length}${taskHasPlumbingJudge ? ' (plumbing check)' : ''}`
+        : r.error || '0/0';
+    return [
+      r.id,
+      r.passed ? 'PASS' : 'FAIL',
+      `${Math.round(r.passRate * 100)}% (${r.passedTrials}/${r.trials})`,
+      String(r.avgSteps),
+      r.avgCostUsd !== null ? `$${r.avgCostUsd.toFixed(6)}` : 'unknown',
+      String(latVal),
+      baseGraders,
+    ];
+  });
 
   const widths = headers.map((h, i) =>
     Math.max(h.length, ...rows.map((row) => (row[i] ?? '').length)),
@@ -1072,6 +1234,10 @@ export function formatEvalTable(report: EvalSuiteReport): string {
   const padRow = (cols: string[]) =>
     cols.map((c, i) => c.padEnd(widths[i] ?? 0)).join(' | ');
   const sep = widths.map((w) => '-'.repeat(w)).join('-+-');
+
+  const summaryLat = useMax
+    ? `Max: ${report.maxLatencyMs}ms`
+    : `P95: ${report.p95LatencyMs}ms`;
 
   const lines = [
     `Eval Suite: ${report.suite} (provider=${report.provider}, model=${report.model}, trials=${report.trials})`,
@@ -1081,8 +1247,14 @@ export function formatEvalTable(report: EvalSuiteReport): string {
     sep,
     `Passed: ${report.passed}/${report.total} (${(report.passRate * 100).toFixed(1)}%) | Avg Steps: ${report.avgSteps} | Avg Cost: ${
       report.avgCostUsd !== null ? `$${report.avgCostUsd.toFixed(6)}` : 'unknown'
-    } | P95: ${report.p95LatencyMs}ms`,
+    } | ${summaryLat}`,
   ];
+
+  if (hasFakePlumbingJudge) {
+    lines.push(
+      'Note: llm_judge is marked "plumbing check" under provider=fake (uses scripted verdict, not a live LLM).',
+    );
+  }
 
   if (report.regression) {
     lines.push(
@@ -1095,7 +1267,9 @@ export function formatEvalTable(report: EvalSuiteReport): string {
 }
 
 export function formatEvalMatrixTable(matrix: EvalMatrixReport): string {
-  const headers = ['Provider', 'Model', 'Passed', 'Pass Rate', 'Avg Steps', 'Avg Cost($)', 'P95(ms)'];
+  const useMax = matrix.trials < 20 || matrix.latencyMetric === 'max';
+  const latHeader = useMax ? 'Max(ms)' : 'P95(ms)';
+  const headers = ['Provider', 'Model', 'Passed', 'Pass Rate', 'Avg Steps', 'Avg Cost($)', latHeader];
   const rows = matrix.providers.map((p) => [
     p.provider,
     p.model,
@@ -1103,7 +1277,7 @@ export function formatEvalMatrixTable(matrix: EvalMatrixReport): string {
     `${(p.passRate * 100).toFixed(1)}%`,
     String(p.avgSteps),
     p.avgCostUsd !== null ? `$${p.avgCostUsd.toFixed(6)}` : 'unknown',
-    String(p.p95LatencyMs),
+    String(useMax ? p.maxLatencyMs : p.p95LatencyMs),
   ]);
 
   const widths = headers.map((h, i) =>

@@ -12,8 +12,9 @@ prompt: Search for oldTax, rename it to newTax returning 8% tax, and verify node
 graders:
   - type: tests_pass
     command: node test.js
-  - type: tool_sequence
-    sequence: [search_code, edit_file, execute_command]
+  - type: file_contains
+    path: legacy.js
+    contains: newTax
   - type: max_steps
     max: 5
 fakeResponses:
