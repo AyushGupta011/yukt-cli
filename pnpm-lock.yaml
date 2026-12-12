@@ -231,36 +231,6 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.7)
-      '@yukt/agents':
-        specifier: workspace:*
-        version: link:../../packages/agents
-      '@yukt/config':
-        specifier: workspace:*
-        version: link:../../packages/config
-      '@yukt/context':
-        specifier: workspace:*
-        version: link:../../packages/context
-      '@yukt/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      '@yukt/models':
-        specifier: workspace:*
-        version: link:../../packages/models
-      '@yukt/safety':
-        specifier: workspace:*
-        version: link:../../packages/safety
-      '@yukt/shared':
-        specifier: workspace:*
-        version: link:../../packages/shared
-      '@yukt/storage':
-        specifier: workspace:*
-        version: link:../../packages/storage
-      '@yukt/tools':
-        specifier: workspace:*
-        version: link:../../packages/tools
-      '@yukt/tui':
-        specifier: workspace:*
-        version: link:../../packages/tui
       better-sqlite3:
         specifier: ^11.1.2
         version: 11.10.0
@@ -328,6 +298,36 @@ importers:
       '@types/react':
         specifier: ^18.3.12
         version: 18.3.31
+      '@yukt/agents':
+        specifier: workspace:*
+        version: link:../../packages/agents
+      '@yukt/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@yukt/context':
+        specifier: workspace:*
+        version: link:../../packages/context
+      '@yukt/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@yukt/models':
+        specifier: workspace:*
+        version: link:../../packages/models
+      '@yukt/safety':
+        specifier: workspace:*
+        version: link:../../packages/safety
+      '@yukt/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      '@yukt/storage':
+        specifier: workspace:*
+        version: link:../../packages/storage
+      '@yukt/tools':
+        specifier: workspace:*
+        version: link:../../packages/tools
+      '@yukt/tui':
+        specifier: workspace:*
+        version: link:../../packages/tui
       tsup:
         specifier: ^8.5.1
         version: 8.5.1(postcss@8.5.34)(supports-color@7.2.0)(typescript@5.9.3)(yaml@2.9.1)
