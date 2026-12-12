@@ -27,8 +27,8 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "tsup": "^8.5.1",
-    "typescript": "^5.7.2"
+    "@types/node": "^26.6.11",
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2"
   }
 }

@@ -24,7 +24,7 @@
     "@yukt/context": "workspace:*"
   },
   "devDependencies": {
-    "tsup": "^8.5.1",
-    "typescript": "^5.7.2"
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2"
   }
 }
