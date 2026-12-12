@@ -20,7 +20,7 @@
     "@yukt/shared": "workspace:*",
     "chalk": "^5.3.0",
     "cli-highlight": "^2.1.11",
-    "ink": "^5.2.1",
+    "ink": "^8.0.0",
     "ink-select-input": "^6.0.0",
     "ink-spinner": "^5.0.0",
     "ink-text-input": "^6.0.0",
