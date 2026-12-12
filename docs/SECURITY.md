@@ -47,3 +47,24 @@ Yukt supports two ways to authenticate against LLM providers:
    - When a literal API key is passed to `yukt provider add --api-key ...` or `/connect`, Yukt stores it in `~/.yukt/credentials.json`.
    - On POSIX systems (Linux/macOS), Yukt writes and `chmod`s `credentials.json` with mode `0600` (owner read/write only).
    - **Windows & Plaintext Caveat:** POSIX permission bits (`0o600`) do not enforce access control on Windows NTFS; security on Windows relies on user-profile directory ACLs. Any local process running under your OS user account can read `credentials.json`. For shared or CI environments, prefer `${ENV_VAR}` references or inject keys purely via process environment variables.
+
+---
+
+## Dependency Audit Status (`pnpm audit --prod`)
+
+Running `pnpm audit --prod` currently reports **0 known vulnerabilities** across all production dependencies.
+
+All 13 advisories identified prior to release hardening were closed by upgrading direct floors, pruning unused dependencies, upgrading `glob` to `^15.0.3`, adding `pnpm-workspace.yaml` overrides (`cross-spawn >=7.1.1`, `ws >=8.23.2`), and migrating from Zod 3 + `zod-to-json-schema` to Zod `^4.6.6` (`4.6.7`) with native `z.toJSONSchema`:
+
+| Package | Advisory ID(s) | Previous Severity | Resolution |
+| :--- | :--- | :--- | :--- |
+| `cross-spawn` | `GHSA-ghv9-86vm-4v8m`, `GHSA-m6qr-m48x-3xhh`, `GHSA-w3gc-668g-rf8f` | Critical / High / High | Direct floor `^7.1.1` (`7.1.2`) + `glob@^15.0.3` drops `foreground-child` |
+| `zod` | `GHSA-mrhx-c7xc-m3w5` | High | Upgraded to `^4.6.6` (`4.6.7`) + native `z.toJSONSchema` (removed `zod-to-json-schema`) |
+| `ws` | `GHSA-37g9-w4hg-h9qr` | High | Direct floor `^8.23.2` + `ink@^5.2.1` + override `>=8.23.2` |
+| `brace-expansion` | `GHSA-qhr7-859c-m2p7`, `GHSA-6j4f-fj2g-mc7p`, `GHSA-q2hr-2g5m-vwhr` | High / High / Moderate | Upgraded `glob@^15.0.3` (`minimatch@^11.0.12` -> `brace-expansion@5.1.4`) |
+| `glob` | `GHSA-3g3m-2fjr-6pw4`, `GHSA-c6wh-w8c3-cv3g` | Moderate / Moderate | Upgraded `glob@^15.0.3` + added pattern length (`512`) and brace depth (`3`) caps |
+| `minimatch` | `GHSA-g3hv-75wg-m249`, `GHSA-c859-jr93-m5j4` | Moderate / Moderate | Upgraded `glob@^15.0.3` (`minimatch@^11.0.12`) |
+| `fast-copy` (`pino-pretty`) | `GHSA-jggr-w7fw-pc2j` | Moderate | Removed unused `pino-pretty` from `@yukt/shared` |
+
+GitHub Actions CI enforces `pnpm audit --prod --audit-level=high` as a blocking step (without `continue-on-error`).
+
