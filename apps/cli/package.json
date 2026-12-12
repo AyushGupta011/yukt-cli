@@ -48,7 +48,7 @@
     "@yukt/tools": "workspace:*",
     "@yukt/tui": "workspace:*",
     "better-sqlite3": "^11.1.2",
-    "chalk": "^5.3.0",
+    "chalk": "^6.0.1",
     "cli-highlight": "^2.1.11",
     "commander": "^12.1.0",
     "cross-spawn": "^7.1.1",
