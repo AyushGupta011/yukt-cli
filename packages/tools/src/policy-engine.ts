@@ -6,7 +6,9 @@ import { assertSafeGlobPattern } from './filesystem/glob-safety.js';
 import {
   canonicalizePath,
   hasUnsafeWindowsSyntax,
+  isCodeExecutionRiskWritePath,
   isPathWithinWorkspace,
+  isSelfModificationDeniedWritePath,
   isSensitiveFile,
 } from './filesystem/path-security.js';
 import {
@@ -199,19 +201,111 @@ function extractWrappedInnerCommand(segment: string): { isWrapper: boolean; inne
   return { isWrapper: false };
 }
 
-function extractRedirectionTargets(segment: string): string[] {
+export function extractRedirectionTargets(segment: string): string[] {
   const targets: string[] = [];
-  const re = /(?:^|\s)(?:\d*>>?|&>)\s*("[^"]+"|'[^']+'|[^\s;|&]+)/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(segment)) !== null) {
-    const raw = match[1] ?? '';
-    const unquoted =
-      (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))
-        ? raw.slice(1, -1)
-        : raw;
-    if (unquoted) targets.push(unquoted);
+  let quote: "'" | '"' | null = null;
+  let escape = false;
+
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    const next = segment[i + 1];
+
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'" && (next === '"' || next === "'" || next === '\\')) {
+      escape = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+
+    // Match >, >>, &>, &>>, 1>, 2>, 2>>, ignoring << or <& / >& fd duplication
+    const isAmpRedir = ch === '&' && next === '>';
+    const isNumRedir = /[0-9]/.test(ch) && next === '>';
+    const isPlainRedir = ch === '>';
+    if (!isAmpRedir && !isNumRedir && !isPlainRedir) {
+      continue;
+    }
+
+    let k = i;
+    if (isAmpRedir || isNumRedir) k++;
+    if (segment[k] === '>') {
+      k++;
+      if (segment[k] === '>') k++;
+    }
+    // Skip >&2 fd duplication
+    if (segment[k] === '&') {
+      i = k;
+      continue;
+    }
+
+    while (k < segment.length && /\s/.test(segment[k]!)) k++;
+
+    let rawTarget = '';
+    let tQuote: "'" | '"' | null = null;
+    while (k < segment.length) {
+      const c = segment[k]!;
+      if (tQuote) {
+        if (c === tQuote) {
+          tQuote = null;
+        } else {
+          rawTarget += c;
+        }
+        k++;
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        tQuote = c;
+        k++;
+        continue;
+      }
+      if (/[\s;|&><]/.test(c)) {
+        break;
+      }
+      rawTarget += c;
+      k++;
+    }
+
+    if (rawTarget.trim()) {
+      targets.push(rawTarget.trim());
+    }
+    i = Math.max(i, k - 1);
   }
+
   return targets;
+}
+
+export function getCodeExecutionRiskTargetsForInput(toolName: string, input: unknown): string[] {
+  const obj = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const matches: string[] = [];
+
+  if (
+    (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'create_file') &&
+    typeof obj.path === 'string' &&
+    isCodeExecutionRiskWritePath(obj.path)
+  ) {
+    matches.push(obj.path);
+  }
+
+  if (toolName === 'execute_command' && typeof obj.command === 'string') {
+    const parsed = splitCommandSegments(obj.command);
+    for (const target of parsed.redirectionTargets) {
+      const resolved = resolveCommandArg(target);
+      if (resolved.candidates.some((c) => isCodeExecutionRiskWritePath(c))) {
+        matches.push(target);
+      }
+    }
+  }
+
+  return Array.from(new Set(matches));
 }
 
 /**
@@ -1715,10 +1809,15 @@ export class PolicyEngine {
     }
 
     for (const target of parsed.redirectionTargets) {
-      if (isArgSensitive(target, workspaceDir) || isOutsideWorkspacePathArg(target, workspaceDir)) {
+      const resolvedTarget = resolveCommandArg(target);
+      if (
+        resolvedTarget.candidates.some((cand) => isSelfModificationDeniedWritePath(cand, workspaceDir)) ||
+        isArgSensitive(target, workspaceDir) ||
+        isOutsideWorkspacePathArg(target, workspaceDir)
+      ) {
         return {
           decision: 'deny',
-          reason: `Redirection target "${target}" is outside workspace or sensitive.`,
+          reason: `Redirection target "${target}" is protected by self-modification guard, sensitive, or outside workspace.`,
           source: 'safety',
           segments: parsed.segments,
           loadedPolicyFiles: this.loadedFiles,
@@ -1726,7 +1825,27 @@ export class PolicyEngine {
       }
     }
 
+    const riskRedirTargets = parsed.redirectionTargets.filter((target) =>
+      resolveCommandArg(target).candidates.some((cand) => isCodeExecutionRiskWritePath(cand)),
+    );
+
     let base = this.evaluateBaseCommandWithDetails(command, parsed, workspaceDir);
+    if (riskRedirTargets.length > 0 && base.decision === 'allow') {
+      base = {
+        ...base,
+        decision: 'ask',
+        reason: `Redirection to "${riskRedirTargets.join(', ')}" can execute code later and requires approval.`,
+        explicitRule: true,
+        source: 'safety',
+      };
+    } else if (riskRedirTargets.length > 0 && base.decision === 'ask') {
+      base = {
+        ...base,
+        explicitRule: true,
+        reason: `Redirection to "${riskRedirTargets.join(', ')}" can execute code later and requires approval.`,
+      };
+    }
+
     if (
       !this.trustedDirectory &&
       base.decision === 'allow' &&
@@ -1767,11 +1886,24 @@ export class PolicyEngine {
       commandStr ?? pathStr ?? urlStr ?? (typeof input === 'string' ? input : JSON.stringify(inputObj));
     const targetStr = commandStr ?? pathStr ?? urlStr ?? argumentStr ?? toolName;
 
+    const isWriteTool =
+      toolName === 'write_file' || toolName === 'edit_file' || toolName === 'create_file';
+
     // Sensitive file safety invariant applies even before custom rules
     if (pathStr && isSensitiveFile(pathStr)) {
       return {
         decision: 'deny',
         reason: `Path "${pathStr}" is a sensitive file protected by policy.`,
+        source: 'safety',
+        loadedPolicyFiles: this.loadedFiles,
+      };
+    }
+
+    // Self-modification guard: deny writes to .git/**, .yukt/**, and ~/.yukt/**
+    if (isWriteTool && pathStr && isSelfModificationDeniedWritePath(pathStr, workspaceDir)) {
+      return {
+        decision: 'deny',
+        reason: `Write to "${pathStr}" is denied by self-modification guard (.git/.yukt protection).`,
         source: 'safety',
         loadedPolicyFiles: this.loadedFiles,
       };
@@ -1787,6 +1919,29 @@ export class PolicyEngine {
       argument: argumentStr,
       target: targetStr,
     };
+
+    // Writes to code-execution-capable files always require approval (can execute code later)
+    if (isWriteTool && pathStr && isCodeExecutionRiskWritePath(pathStr)) {
+      const nonProjectMatch = this.matchCustomRules(toolName, fields, 'non-project');
+      const strictBase: PolicyEvaluationResult =
+        nonProjectMatch && (nonProjectMatch.decision === 'deny' || nonProjectMatch.decision === 'block')
+          ? {
+              decision: nonProjectMatch.decision,
+              reason: nonProjectMatch.reason,
+              source: nonProjectMatch.source ?? 'programmatic',
+              explicitRule: true,
+              matchedRule: nonProjectMatch,
+              loadedPolicyFiles: this.loadedFiles,
+            }
+          : {
+              decision: 'ask',
+              reason: `Write to "${pathStr}" can execute code later and always requires approval.`,
+              source: 'safety',
+              explicitRule: true,
+              loadedPolicyFiles: this.loadedFiles,
+            };
+      return this.applyProjectTightening(strictBase, toolName, [fields]);
+    }
     const matchedRule = this.matchCustomRules(toolName, fields, 'non-project');
     let base: PolicyEvaluationResult;
     if (matchedRule) {

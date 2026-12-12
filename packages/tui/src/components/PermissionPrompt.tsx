@@ -52,7 +52,8 @@ export const PermissionPrompt: React.FC<PermissionPromptProps> = ({
                 ? theme.colors.error
                 : line.startsWith('@@')
                   ? theme.colors.primaryDim
-                  : line.startsWith('[SECURITY WARNING')
+                  : line.startsWith('[SECURITY WARNING') ||
+                      line.toLowerCase().includes('can execute code later')
                     ? theme.colors.warning
                     : theme.colors.primary;
             return (

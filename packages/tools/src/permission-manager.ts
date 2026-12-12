@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import { ExecutionMode } from '@yukt/shared';
 import { createUnifiedDiff } from './filesystem/diff-utils.js';
 import { resolveSafePath } from './filesystem/path-security.js';
+import { getCodeExecutionRiskTargetsForInput } from './policy-engine.js';
 import { PermissionAction, PermissionCheckOptions, PermissionManager, Tool } from './types.js';
 
 const EDIT_MODE_AUTO_TOOLS = new Set(['edit_file', 'write_file', 'create_file']);
@@ -25,15 +26,20 @@ export function formatApprovalPreview(
   workspaceDir?: string,
 ): string {
   const obj = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const riskTargets = getCodeExecutionRiskTargetsForInput(tool.name, input);
+  const riskPrefix =
+    riskTargets.length > 0
+      ? `[SECURITY WARNING: Modifying ${riskTargets.join(', ')} can execute code later]\n`
+      : '';
 
   if (tool.name === 'execute_command' && typeof obj.command === 'string') {
     const cwdSuffix =
       typeof obj.cwd === 'string' && obj.cwd !== '.' ? ` (cwd: ${obj.cwd})` : '';
-    return `$ ${obj.command}${cwdSuffix}`;
+    return `${riskPrefix}$ ${obj.command}${cwdSuffix}`;
   }
 
   if (tool.name === 'web_fetch' && typeof obj.url === 'string') {
-    return `GET ${obj.url}`;
+    return `${riskPrefix}GET ${obj.url}`;
   }
 
   if (
@@ -55,7 +61,8 @@ export function formatApprovalPreview(
       }
     }
     const diff = createUnifiedDiff(obj.path, previous, obj.content, isNew);
-    return diff.length > 2500 ? `${diff.slice(0, 2500)}\n... [diff truncated]` : diff;
+    const clipped = diff.length > 2500 ? `${diff.slice(0, 2500)}\n... [diff truncated]` : diff;
+    return `${riskPrefix}${clipped}`;
   }
 
   if (tool.name === 'edit_file' && typeof obj.path === 'string' && Array.isArray(obj.edits)) {
@@ -71,7 +78,8 @@ export function formatApprovalPreview(
           }
         }
         const diff = createUnifiedDiff(obj.path, original, next, false);
-        return diff.length > 2500 ? `${diff.slice(0, 2500)}\n... [diff truncated]` : diff;
+        const clipped = diff.length > 2500 ? `${diff.slice(0, 2500)}\n... [diff truncated]` : diff;
+        return `${riskPrefix}${clipped}`;
       } catch {
         // Fallback to raw patch hunks
       }
@@ -81,12 +89,12 @@ export function formatApprovalPreview(
       const newLines = String(e.newText ?? '').split(/\r?\n/).map((l) => `+ ${l}`).join('\n');
       return `@@ hunk ${i + 1} (${obj.path}) @@\n${oldLines}\n${newLines}`;
     });
-    return hunks.join('\n');
+    return `${riskPrefix}${hunks.join('\n')}`;
   }
 
   const inputStr = JSON.stringify(input, null, 2);
   const truncated = inputStr.length > 1500 ? `${inputStr.slice(0, 1500)}...` : inputStr;
-  return `${tool.name}\n${truncated}`;
+  return `${riskPrefix}${tool.name}\n${truncated}`;
 }
 
 /**
@@ -125,8 +133,10 @@ export class DefaultPermissionManager implements PermissionManager {
       return 'deny';
     }
 
+    const riskTargets = getCodeExecutionRiskTargetsForInput(tool.name, input);
+    const hasCodeExecutionRisk = riskTargets.length > 0;
     const taintedBlockAuto = this.injectionTainted && isPrivilegedTool(tool);
-    const bypassAuto = Boolean(options?.forceAsk) || taintedBlockAuto;
+    const bypassAuto = Boolean(options?.forceAsk) || taintedBlockAuto || hasCodeExecutionRisk;
 
     if (!bypassAuto) {
       if (this.mode === 'auto' || this.permissionsDefault === 'allow') {
@@ -153,7 +163,8 @@ export class DefaultPermissionManager implements PermissionManager {
 
   async requestPermission(tool: Tool, input: unknown, description: string): Promise<PermissionAction> {
     const action = await this.onAskUser(tool, input, description);
-    if (action === 'allow_session' && !this.injectionTainted) {
+    const hasRiskTarget = getCodeExecutionRiskTargetsForInput(tool.name, input).length > 0;
+    if (action === 'allow_session' && !this.injectionTainted && !hasRiskTarget) {
       this.sessionGrants.add(tool.name);
     }
     return action;

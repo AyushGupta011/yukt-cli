@@ -29,7 +29,7 @@ export const writeFileTool: Tool = {
     const startTime = Date.now();
     const { path, content, mustNotExist } = WriteFileInput.parse(input);
     try {
-      const safePath = resolveSafePath(path, context.workspaceDir);
+      const safePath = resolveSafePath(path, context.workspaceDir, { forWrite: true });
       let previousContent: string | null = null;
       let exists = false;
 

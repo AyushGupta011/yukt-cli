@@ -239,7 +239,87 @@ export function isSensitiveFile(filePath: string): boolean {
 
 export interface ResolveSafePathOptions {
   allowSensitive?: boolean;
+  forWrite?: boolean;
   fsOps?: PathFsOps;
+}
+
+const WRITE_PROTECTED_DIR_SEGMENTS = new Set(['.git', '.yukt']);
+
+function expandLeadingTilde(p: string): string {
+  if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) {
+    const home = os.homedir();
+    if (home) {
+      return p === '~' ? home : path.join(home, p.slice(2));
+    }
+  }
+  return p;
+}
+
+function cleanPosixForPolicyCheck(filePath: string): string {
+  const expanded = expandLeadingTilde(stripExtendedPrefix(filePath));
+  const parts = expanded.replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts
+    .map((seg, i) => stripAdsAndTrailing(seg, i === 0))
+    .join('/');
+}
+
+/**
+ * Returns true if writing/editing `filePath` targets `.git/**`, `.yukt/**`, or `~/.yukt/**`.
+ */
+export function isSelfModificationDeniedWritePath(
+  filePath: string,
+  _workspaceDir?: string,
+): boolean {
+  if (!filePath) return false;
+  const expanded = expandLeadingTilde(stripExtendedPrefix(filePath));
+  const parts = expanded.replace(/\\/g, '/').split('/').filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    const cleanSeg = stripAdsAndTrailing(parts[i]!, i === 0).toLowerCase();
+    if (WRITE_PROTECTED_DIR_SEGMENTS.has(cleanSeg)) {
+      return true;
+    }
+  }
+
+  const homeDir = os.homedir();
+  if (homeDir) {
+    const cleanCandidate = cleanPosixForPolicyCheck(filePath);
+    const resolvedCandidate = path.resolve(
+      expanded.startsWith('/') ? `/${cleanCandidate}` : cleanCandidate || expanded,
+    );
+    if (isRelativeInside(path.join(homeDir, '.yukt'), resolvedCandidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if writing to `filePath` modifies configuration or executable scripts
+ * (`package.json`, `.husky/**`, `.github/workflows/**`, `.vscode/**`, `Makefile`, `*.sh`, `*.ps1`, `*.bat`)
+ * that can execute code later.
+ */
+export function isCodeExecutionRiskWritePath(filePath: string): boolean {
+  if (!filePath) return false;
+  const cleanPosix = cleanPosixForPolicyCheck(filePath).toLowerCase();
+  if (!cleanPosix) return false;
+  const segments = cleanPosix.split('/').filter(Boolean);
+  const basename = segments[segments.length - 1] ?? '';
+
+  if (basename === 'package.json' || basename === 'makefile') {
+    return true;
+  }
+  if (/\.(?:sh|ps1|bat)$/.test(basename)) {
+    return true;
+  }
+  if (segments.includes('.husky') || segments.includes('.vscode')) {
+    return true;
+  }
+  for (let i = 0; i + 1 < segments.length; i++) {
+    if (segments[i] === '.github' && segments[i + 1] === 'workflows') {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function resolveSafePath(
@@ -264,6 +344,16 @@ export function resolveSafePath(
 
   if (!isRelativeInside(canonicalWorkspace, canonicalTarget)) {
     throw new Error('Path traversal attempt detected: path escapes workspace');
+  }
+
+  if (
+    options.forWrite &&
+    (isSelfModificationDeniedWritePath(filePath, workspace) ||
+      isSelfModificationDeniedWritePath(canonicalTarget, workspace))
+  ) {
+    throw new Error(
+      `Access denied: writing to "${filePath}" is blocked by self-modification guard`,
+    );
   }
 
   if (!options.allowSensitive && (isSensitiveFile(filePath) || isSensitiveFile(canonicalTarget))) {

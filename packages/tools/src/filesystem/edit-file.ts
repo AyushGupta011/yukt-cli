@@ -75,7 +75,7 @@ export const editFileTool: Tool = {
     const startTime = Date.now();
     const { path, edits } = EditFileInput.parse(input);
     try {
-      const safePath = resolveSafePath(path, context.workspaceDir);
+      const safePath = resolveSafePath(path, context.workspaceDir, { forWrite: true });
       const original = await fs.readFile(safePath, 'utf8');
       let content = original;
 
