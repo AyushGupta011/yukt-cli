@@ -4,7 +4,7 @@ import * as path from 'path';
 import { SecretDetector } from '@yukt/shared';
 import { scrubEnv } from '../env-scrubber.js';
 
-const EMPTY_HOOKS_DIR = path.join(os.tmpdir(), 'yukt-empty-git-hooks');
+const EMPTY_HOOKS_DIR = path.join(os.tmpdir(), `yukt-empty-git-hooks-${process.pid}`);
 
 const DIFF_CAPABLE_GIT_SUBCOMMANDS = new Set(['diff', 'log', 'show']);
 
@@ -79,9 +79,12 @@ export function redactGitOutput(text: string): string {
  * so repository-local `.git/hooks/*` scripts never run during Yukt git operations.
  */
 export function getEmptyGitHooksDir(): string {
-  fs.mkdirSync(EMPTY_HOOKS_DIR, { recursive: true });
+  if (!fs.existsSync(EMPTY_HOOKS_DIR)) {
+    fs.mkdirSync(EMPTY_HOOKS_DIR, { recursive: true });
+  }
   try {
-    for (const entry of fs.readdirSync(EMPTY_HOOKS_DIR)) {
+    const entries = fs.readdirSync(EMPTY_HOOKS_DIR);
+    for (const entry of entries) {
       fs.rmSync(path.join(EMPTY_HOOKS_DIR, entry), { recursive: true, force: true });
     }
   } catch {
