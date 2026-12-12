@@ -827,8 +827,362 @@ function segmentReferencesSensitiveFile(segment: string, workspaceDir?: string):
 
 // Strict safe token character class for auto-ALLOW (Rule 1b):
 // zero shell metacharacters, zero backslashes, zero quotes, zero wildcards, zero expansions
-const STRICT_SAFE_TOKEN_RE = /^[a-zA-Z0-9._/-]+$/;
-const STRICT_SPACES_ONLY_RE = /^[a-zA-Z0-9._/ -]+$/;
+const STRICT_SAFE_TOKEN_RE = /^[a-zA-Z0-9._/:@-]+$/;
+const STRICT_SPACES_ONLY_RE = /^[a-zA-Z0-9._/:@ -]+$/;
+
+export interface GitSubcommandAllowlist {
+  requiresFlag?: string;
+  flags: readonly string[];
+  valueFlagPrefixes?: readonly string[];
+  nextTokenFlags?: readonly string[];
+}
+
+export const READ_ONLY_COMMAND_ALLOWLIST = {
+  commands: ['ls', 'dir', 'pwd', 'cat', 'type', 'git'] as const,
+  flags: {
+    pwd: ['-L', '-P', '--logical', '--physical'] as const,
+    ls: [
+      '-a',
+      '-A',
+      '-l',
+      '-la',
+      '-al',
+      '-lh',
+      '-alh',
+      '-1',
+      '-h',
+      '-r',
+      '-t',
+      '-S',
+      '-F',
+      '-d',
+      '--all',
+      '--almost-all',
+      '--human-readable',
+      '--classify',
+    ] as const,
+    dir: ['/a', '/b', '/w', '/o', '/on', '/od', '-l', '-a', '-la'] as const,
+    cat: ['-n', '-b', '-s', '-A', '-T', '-E', '--number', '--number-nonblank', '--squeeze-blank'] as const,
+    type: ['-n', '-b', '-s', '-A', '-T', '-E', '--number', '--number-nonblank', '--squeeze-blank'] as const,
+  },
+  gitDeniedFlags: [
+    '--output',
+    '-o',
+    '--ext-diff',
+    '--textconv',
+    '-c',
+    '-C',
+    '--exec-path',
+    '--git-dir',
+    '--work-tree',
+    '--no-index',
+    '--exec',
+    '--config-env',
+    '--upload-pack',
+    '--receive-pack',
+  ] as const,
+  gitSubcommands: {
+    status: {
+      flags: [
+        '-s',
+        '--short',
+        '-b',
+        '--branch',
+        '-u',
+        '--untracked-files',
+        '--porcelain',
+        '--ignored',
+        '--no-renames',
+        '--ahead-behind',
+        '--no-ahead-behind',
+        '--show-stash',
+        '-v',
+        '--verbose',
+        '-z',
+      ],
+      valueFlagPrefixes: ['--untracked-files=', '--porcelain=', '--ignored=', '-u'],
+    },
+    diff: {
+      flags: [
+        '--stat',
+        '--numstat',
+        '--shortstat',
+        '--summary',
+        '--name-only',
+        '--name-status',
+        '--cached',
+        '--staged',
+        '-U',
+        '-p',
+        '--patch',
+        '--no-patch',
+        '-s',
+        '--unified',
+        '--check',
+        '--color',
+        '--no-color',
+        '--word-diff',
+        '-w',
+        '--ignore-all-space',
+        '-b',
+        '--ignore-space-change',
+        '--no-renames',
+        '-M',
+      ],
+      valueFlagPrefixes: ['--unified=', '--color=', '-U'],
+    },
+    log: {
+      flags: [
+        '--oneline',
+        '--stat',
+        '--numstat',
+        '--shortstat',
+        '--name-only',
+        '--name-status',
+        '-p',
+        '--patch',
+        '--no-patch',
+        '-n',
+        '--max-count',
+        '--graph',
+        '--decorate',
+        '--no-decorate',
+        '--all',
+        '--abbrev-commit',
+        '--format',
+        '--pretty',
+        '--author',
+        '--grep',
+        '--since',
+        '--after',
+        '--until',
+        '--before',
+        '--first-parent',
+        '--merges',
+        '--no-merges',
+        '-S',
+        '-G',
+      ],
+      valueFlagPrefixes: [
+        '--max-count=',
+        '--format=',
+        '--pretty=',
+        '--author=',
+        '--grep=',
+        '--since=',
+        '--after=',
+        '--until=',
+        '--before=',
+        '-n',
+      ],
+      nextTokenFlags: ['-n', '--max-count'],
+    },
+    show: {
+      flags: [
+        '--stat',
+        '--numstat',
+        '--shortstat',
+        '--name-only',
+        '--name-status',
+        '-s',
+        '--no-patch',
+        '--patch',
+        '-p',
+        '--oneline',
+        '--format',
+        '--pretty',
+        '-U',
+        '--unified',
+        '--abbrev-commit',
+        '-q',
+        '--quiet',
+        '--color',
+        '--no-color',
+      ],
+      valueFlagPrefixes: ['--format=', '--pretty=', '--unified=', '--color=', '-U'],
+    },
+    branch: {
+      requiresFlag: '--list',
+      flags: [
+        '--list',
+        '-a',
+        '--all',
+        '-r',
+        '--remotes',
+        '-v',
+        '-vv',
+        '--verbose',
+        '--no-color',
+        '--color',
+        '--abbrev',
+        '--format',
+        '--sort',
+      ],
+      valueFlagPrefixes: ['--abbrev=', '--format=', '--sort=', '--color='],
+    },
+    'rev-parse': {
+      flags: [
+        '--show-toplevel',
+        '--show-prefix',
+        '--is-inside-work-tree',
+        '--is-bare-repository',
+        '--abbrev-ref',
+        '--short',
+        '--verify',
+        '--symbolic-full-name',
+        '-q',
+        '--quiet',
+        '--revs-only',
+      ],
+      valueFlagPrefixes: ['--abbrev-ref=', '--short='],
+    },
+  } satisfies Record<string, GitSubcommandAllowlist>,
+} as const;
+
+function isNonRelativeOrSpecialReadArg(rawArg: string): boolean {
+  const { candidates } = resolveCommandArg(rawArg);
+  for (const cand of candidates) {
+    const trimmed = cand.trim();
+    if (!trimmed || trimmed === '-') return true;
+    if (hasUnsafeWindowsSyntax(trimmed)) return true;
+    if (
+      trimmed.startsWith('/') ||
+      trimmed.startsWith('\\') ||
+      trimmed.startsWith('~') ||
+      /^[a-zA-Z]:/.test(trimmed) ||
+      path.isAbsolute(trimmed) ||
+      path.win32.isAbsolute(trimmed)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isDeniedGitFlag(arg: string): boolean {
+  for (const denied of READ_ONLY_COMMAND_ALLOWLIST.gitDeniedFlags) {
+    if (arg === denied) return true;
+    if (denied.startsWith('--')) {
+      if (arg.startsWith(`${denied}=`)) return true;
+    } else if (arg.startsWith(denied)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isAllowedGitFlag(spec: GitSubcommandAllowlist, arg: string): boolean {
+  if (spec.flags.includes(arg)) return true;
+  if (spec.valueFlagPrefixes) {
+    for (const prefix of spec.valueFlagPrefixes) {
+      if (arg.startsWith(prefix) && arg.length > prefix.length) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function evaluateGitArgs(args: string[], workspaceDir?: string): PolicyDecision {
+  // Scan ALL args for explicit global/subcommand dangerous flags and push
+  let seenDashDash = false;
+  let subcommand: string | undefined;
+  let subIdx = -1;
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--') {
+      seenDashDash = true;
+      continue;
+    }
+    if (!seenDashDash && isDeniedGitFlag(a)) {
+      return 'deny';
+    }
+    if (!subcommand && !seenDashDash && !a.startsWith('-')) {
+      subcommand = a.toLowerCase();
+      subIdx = i;
+    }
+  }
+
+  if (
+    subcommand === 'push' ||
+    args.some(
+      (a, i) =>
+        !a.startsWith('-') &&
+        a.toLowerCase() === 'push' &&
+        (i === 0 || !args[i - 1]?.startsWith('-')),
+    )
+  ) {
+    return 'deny';
+  }
+
+  if (!subcommand || !(subcommand in READ_ONLY_COMMAND_ALLOWLIST.gitSubcommands)) {
+    return 'ask';
+  }
+
+  const spec: GitSubcommandAllowlist =
+    READ_ONLY_COMMAND_ALLOWLIST.gitSubcommands[
+      subcommand as keyof typeof READ_ONLY_COMMAND_ALLOWLIST.gitSubcommands
+    ];
+
+  // If any global flags appeared before the subcommand, do not auto-allow
+  if (subIdx > 0) {
+    return 'ask';
+  }
+
+  const rest = args.slice(subIdx + 1);
+  if (spec.requiresFlag && !rest.includes(spec.requiresFlag)) {
+    return 'ask';
+  }
+
+  let afterDashDash = false;
+  let skipNextValue = false;
+  let unknownFlag = false;
+
+  for (const a of rest) {
+    if (skipNextValue) {
+      skipNextValue = false;
+      if (isArgSensitive(a, workspaceDir)) return 'deny';
+      continue;
+    }
+    if (a === '--') {
+      afterDashDash = true;
+      continue;
+    }
+    if (!afterDashDash && a.startsWith('-')) {
+      if (isDeniedGitFlag(a)) return 'deny';
+      if (!isAllowedGitFlag(spec, a)) {
+        unknownFlag = true;
+      }
+      if (spec.nextTokenFlags?.includes(a)) {
+        skipNextValue = true;
+      }
+      continue;
+    }
+
+    // Check rev:path forms like HEAD:.env or HEAD:../../etc/passwd
+    const colonIdx = a.indexOf(':');
+    if (colonIdx > 0 && !/^[a-zA-Z]:/.test(a)) {
+      const targetAfterColon = a.slice(colonIdx + 1);
+      if (
+        isArgSensitive(targetAfterColon, workspaceDir) ||
+        isOutsideWorkspacePathArg(targetAfterColon, workspaceDir)
+      ) {
+        return 'deny';
+      }
+    }
+
+    if (isArgSensitive(a, workspaceDir)) return 'deny';
+    if (
+      (afterDashDash || a.includes('/') || a.includes('\\') || a.includes('..')) &&
+      isOutsideWorkspacePathArg(a, workspaceDir)
+    ) {
+      return 'deny';
+    }
+  }
+
+  return unknownFlag ? 'ask' : 'allow';
+}
 
 function checkStrictReadOnlyGrammar(segment: string, workspaceDir?: string): PolicyDecision {
   const trimmed = segment.trim();
@@ -845,67 +1199,63 @@ function checkStrictReadOnlyGrammar(segment: string, workspaceDir?: string): Pol
   const args = tokens.slice(1);
 
   if (cmd === 'pwd') {
-    return args.every((a) => a.startsWith('-')) ? 'allow' : 'ask';
+    const allowed = READ_ONLY_COMMAND_ALLOWLIST.flags.pwd as readonly string[];
+    return args.every((a) => allowed.includes(a)) ? 'allow' : 'ask';
   }
 
   if (cmd === 'ls' || cmd === 'dir') {
+    const allowedFlags = READ_ONLY_COMMAND_ALLOWLIST.flags[cmd] as readonly string[];
+    let hasUnknownFlag = false;
     for (const arg of args) {
-      if (arg.startsWith('-')) continue;
+      if (cmd === 'dir' && arg.startsWith('/')) {
+        if (!allowedFlags.includes(arg.toLowerCase())) {
+          if (isArgSensitive(arg, workspaceDir) || isOutsideWorkspacePathArg(arg, workspaceDir)) {
+            return 'deny';
+          }
+          hasUnknownFlag = true;
+        }
+        continue;
+      }
+      if (arg.startsWith('-')) {
+        if (!allowedFlags.includes(arg)) hasUnknownFlag = true;
+        continue;
+      }
       if (isArgSensitive(arg, workspaceDir) || isOutsideWorkspacePathArg(arg, workspaceDir)) {
         return 'deny';
       }
     }
-    return 'allow';
+    return hasUnknownFlag ? 'ask' : 'allow';
   }
 
   if (cmd === 'git') {
-    const sub = args[0]?.toLowerCase();
-    if (
-      sub === 'push' ||
-      args.some(
-        (a, i) =>
-          !a.startsWith('-') &&
-          a.toLowerCase() === 'push' &&
-          (i === 0 || !args[i - 1]?.startsWith('-')),
-      )
-    ) {
-      return 'deny';
-    }
-    if (sub === 'status' || sub === 'diff' || sub === 'log') {
-      const rest = args.slice(1);
-      const unsafeFlags = ['--ext-diff', '--exec', '--output', '-c'];
-      if (rest.some((a) => unsafeFlags.some((u) => a === u || a.startsWith(`${u}=`)))) {
-        return 'ask';
-      }
-      let afterDashDash = false;
-      for (const a of rest) {
-        if (a === '--') {
-          afterDashDash = true;
-          continue;
-        }
-        if (!afterDashDash && a.startsWith('-')) continue;
-        if (isArgSensitive(a, workspaceDir)) return 'deny';
-        if (
-          (afterDashDash || a.includes('/') || a.includes('..')) &&
-          isOutsideWorkspacePathArg(a, workspaceDir)
-        ) {
-          return 'deny';
-        }
-      }
-      return 'allow';
-    }
-    return 'ask';
+    return evaluateGitArgs(args, workspaceDir);
   }
 
   if (cmd === 'cat' || cmd === 'type') {
-    const fileArgs = args.filter((a) => !a.startsWith('-'));
+    const allowedFlags = READ_ONLY_COMMAND_ALLOWLIST.flags[cmd] as readonly string[];
+    const fileArgs: string[] = [];
+    let hasUnknownFlag = false;
+    for (const arg of args) {
+      if (arg === '-') {
+        return 'deny';
+      }
+      if (arg.startsWith('-')) {
+        if (!allowedFlags.includes(arg)) hasUnknownFlag = true;
+        continue;
+      }
+      fileArgs.push(arg);
+    }
     if (fileArgs.length === 0) return 'ask';
     for (const fileArg of fileArgs) {
-      if (isArgSensitive(fileArg, workspaceDir) || isOutsideWorkspacePathArg(fileArg, workspaceDir)) {
+      if (
+        isNonRelativeOrSpecialReadArg(fileArg) ||
+        isArgSensitive(fileArg, workspaceDir) ||
+        isOutsideWorkspacePathArg(fileArg, workspaceDir)
+      ) {
         return 'deny';
       }
     }
-    return 'allow';
+    return hasUnknownFlag ? 'ask' : 'allow';
   }
 
   return 'ask';
@@ -924,49 +1274,40 @@ function isReadOnlySegmentAllowed(segment: string, workspaceDir?: string): Polic
   }
 
   if (baseCmd === 'git') {
-    const sub = args[0]?.toLowerCase();
-    if (
-      sub === 'push' ||
-      args.some(
-        (a, i) =>
-          !a.startsWith('-') &&
-          a.toLowerCase() === 'push' &&
-          (i === 0 || !args[i - 1]?.startsWith('-')),
-      )
-    ) {
-      return 'deny';
+    const gitDecision = evaluateGitArgs(args, workspaceDir);
+    if (gitDecision === 'deny' || gitDecision === 'block') {
+      return gitDecision;
     }
-    if (sub === 'status' || sub === 'diff' || sub === 'log') {
-      const rest = args.slice(1);
-      let afterDashDash = false;
-      for (const a of rest) {
-        if (a === '--') {
-          afterDashDash = true;
-          continue;
-        }
-        if (!afterDashDash && a.startsWith('-')) continue;
-        if (isArgSensitive(a, workspaceDir)) return 'deny';
-        if (
-          (afterDashDash || a.includes('/') || a.includes('\\') || a.includes('..')) &&
-          isOutsideWorkspacePathArg(a, workspaceDir)
-        ) {
-          return 'deny';
-        }
+    if (gitDecision === 'ask') {
+      return 'ask';
+    }
+  }
+
+  if (baseCmd === 'ls' || baseCmd === 'dir') {
+    const fileArgs = args.filter((a) => !a.startsWith('-'));
+    for (const fileArg of fileArgs) {
+      if (isArgSensitive(fileArg, workspaceDir) || isOutsideWorkspacePathArg(fileArg, workspaceDir)) {
+        return 'deny';
       }
     }
   }
 
   if (
-    baseCmd === 'ls' ||
-    baseCmd === 'dir' ||
     baseCmd === 'cat' ||
     baseCmd === 'type' ||
     baseCmd === 'get-content' ||
     baseCmd === 'gc'
   ) {
-    const fileArgs = args.filter((a) => !a.startsWith('-'));
-    for (const fileArg of fileArgs) {
-      if (isArgSensitive(fileArg, workspaceDir) || isOutsideWorkspacePathArg(fileArg, workspaceDir)) {
+    for (const arg of args) {
+      if (arg === '-') {
+        return 'deny';
+      }
+      if (arg.startsWith('-')) continue;
+      if (
+        isNonRelativeOrSpecialReadArg(arg) ||
+        isArgSensitive(arg, workspaceDir) ||
+        isOutsideWorkspacePathArg(arg, workspaceDir)
+      ) {
         return 'deny';
       }
     }

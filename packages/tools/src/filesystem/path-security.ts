@@ -170,10 +170,20 @@ export function isPathWithinWorkspace(
   }
 
   const { resolvedWorkspace, resolvedTarget } = resolveWithWorkspace(workspace, filePath);
-  const canonicalWorkspace = canonicalizePath(resolvedWorkspace, fsOps);
-  const canonicalTarget = canonicalizePath(resolvedTarget, fsOps);
+  const cleanWorkspace = stripExtendedPrefix(resolvedWorkspace);
+  const cleanTarget = stripExtendedPrefix(resolvedTarget);
+  // Avoid network SMB probes on UNC shares when workspace itself is not on that share
+  if (cleanTarget.startsWith('\\\\') && !isRelativeInside(cleanWorkspace, cleanTarget)) {
+    return false;
+  }
 
-  return isRelativeInside(canonicalWorkspace, canonicalTarget);
+  try {
+    const canonicalWorkspace = canonicalizePath(resolvedWorkspace, fsOps);
+    const canonicalTarget = canonicalizePath(resolvedTarget, fsOps);
+    return isRelativeInside(canonicalWorkspace, canonicalTarget);
+  } catch {
+    return false;
+  }
 }
 
 function stripAdsAndTrailing(segment: string, isDriveRoot = false): string {

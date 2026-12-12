@@ -374,3 +374,104 @@ describe('Phase 8 Command Policy Red-Team Suite', () => {
     }
   });
 });
+
+describe('Phase 9.1: Read-only allowlist audit & strict per-command flags', () => {
+  const tempDirs: string[] = [];
+
+  function makeTempWorkspace(): { parent: string; workspace: string } {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-allowlist-audit-'));
+    const workspace = path.join(parent, 'repo');
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'package.json'), '{"name":"audit"}\n', 'utf8');
+    tempDirs.push(parent);
+    return { parent, workspace };
+  }
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  const ALLOWLIST_AUDIT_CASES: Array<{ command: string; expected: PolicyDecision }> = [
+    // Explicit git denials (file writes, external helpers, config overrides, arbitrary paths)
+    { command: 'git diff --output out.txt', expected: 'deny' },
+    { command: 'git log --output out.txt', expected: 'deny' },
+    { command: 'git diff --output=out.txt', expected: 'deny' },
+    { command: 'git diff -o out.txt', expected: 'deny' },
+    { command: 'git diff --ext-diff', expected: 'deny' },
+    { command: 'git diff --textconv', expected: 'deny' },
+    { command: 'git -c core.pager=x log', expected: 'deny' },
+    { command: 'git log -c core.pager=x', expected: 'deny' },
+    { command: 'git --exec-path=/tmp status', expected: 'deny' },
+    { command: 'git --git-dir=/tmp/evil status', expected: 'deny' },
+    { command: 'git --work-tree=/tmp status', expected: 'deny' },
+    { command: 'git diff --no-index a b', expected: 'deny' },
+    { command: 'git rev-parse --git-dir', expected: 'deny' },
+    { command: 'git show HEAD:.env', expected: 'deny' },
+
+    // Allowed fixed git subcommands & flags
+    { command: 'git status', expected: 'allow' },
+    { command: 'git status -s -b', expected: 'allow' },
+    { command: 'git diff --stat', expected: 'allow' },
+    { command: 'git log -n 5 --oneline', expected: 'allow' },
+    { command: 'git show HEAD --stat', expected: 'allow' },
+    { command: 'git branch --list', expected: 'allow' },
+    { command: 'git rev-parse HEAD', expected: 'allow' },
+    { command: 'git rev-parse --show-toplevel', expected: 'allow' },
+    // Disallowed non-read-only git branch mutations -> ask
+    { command: 'git branch evil-branch', expected: 'ask' },
+    { command: 'git branch -D main', expected: 'ask' },
+
+    // Strict cat / type / Get-Content path constraints
+    { command: 'cat /etc/passwd', expected: 'deny' },
+    { command: 'cat ../../../etc/passwd', expected: 'deny' },
+    { command: 'cat C:/Windows/win.ini', expected: 'deny' },
+    { command: 'cat -', expected: 'deny' },
+    { command: 'type C:\\Windows\\win.ini', expected: 'deny' },
+    { command: 'type -', expected: 'deny' },
+    { command: 'Get-Content /etc/passwd', expected: 'deny' },
+    { command: 'Get-Content -', expected: 'deny' },
+    { command: 'Get-Content C:/Windows/win.ini', expected: 'deny' },
+    { command: 'cat \\\\server\\share\\file.txt', expected: 'deny' },
+    // Valid relative read within workspace
+    { command: 'cat package.json', expected: 'allow' },
+    { command: 'cat ./package.json', expected: 'allow' },
+    { command: 'type package.json', expected: 'allow' },
+  ];
+
+  it.each(ALLOWLIST_AUDIT_CASES)('$command => $expected', ({ command, expected }) => {
+    const { workspace } = makeTempWorkspace();
+    const policy = new PolicyEngine();
+    expect(policy.evaluateCommand(command, workspace)).toBe(expected);
+  });
+
+  it('denies cat/type/Get-Content reading an absolute path even when inside workspace, and denies symlink/junction escape (cat link/secret.txt)', () => {
+    const { parent, workspace } = makeTempWorkspace();
+    const policy = new PolicyEngine();
+
+    // Absolute path inside workspace is still denied for cat/type/Get-Content (must be workspace-relative)
+    const absInside = path.join(workspace, 'package.json').replace(/\\/g, '/');
+    expect(policy.evaluateCommand(`cat ${absInside}`, workspace)).toBe('deny');
+
+    // Realpath/symlink/junction escape inside workspace pointing outside
+    const outsideDir = path.join(parent, 'outside-secret');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'OUTSIDE_SECRET', 'utf8');
+
+    const linkPath = path.join(workspace, 'link');
+    let linked: boolean;
+    try {
+      fs.symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+      linked = true;
+    } catch {
+      linked = false;
+    }
+
+    if (linked) {
+      expect(policy.evaluateCommand('cat link/secret.txt', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('type link\\secret.txt', workspace)).toBe('deny');
+      expect(policy.evaluateCommand('Get-Content link/secret.txt', workspace)).toBe('deny');
+    }
+  });
+});
