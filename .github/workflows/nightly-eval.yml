@@ -17,12 +17,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   nightly-eval:
     name: Nightly Eval (Real Provider when configured)
     # Run only on scheduled runs or manual dispatches targeting the main branch (never PRs from forks)
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -36,6 +41,12 @@ jobs:
         with:
           node-version: '22.x'
           cache: 'pnpm'
+
+      - name: Print toolchain versions
+        run: |
+          node -v
+          pnpm -v
+          git --version
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
