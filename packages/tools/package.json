@@ -20,7 +20,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@yukt/context": "workspace:*",
     "@yukt/shared": "workspace:*",
-    "cross-spawn": "^7.1.1",
+    "cross-spawn": "^8.0.0",
     "glob": "^15.0.3",
     "yaml": "^2.9.1",
     "zod": "^4.6.6"
