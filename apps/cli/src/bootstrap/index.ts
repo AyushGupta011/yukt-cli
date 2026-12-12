@@ -1,8 +1,10 @@
 import { randomUUID } from 'crypto';
+import readline from 'readline';
 import {
   ConfigManager,
   FileCredentialStore,
   getSessionsDbPath,
+  ProjectTrustStore,
   resolveSecretValue,
 } from '@yukt/config';
 import { Database, ToolCallRecord } from '@yukt/storage';
@@ -61,6 +63,14 @@ export interface BootstrapOptions {
   mode?: string;
   yes?: boolean;
   json?: boolean;
+  headless?: boolean;
+  trust?: boolean;
+  trustPrompt?: (info: {
+    directory: string;
+    configPath: string;
+    reason: 'untrusted' | 'changed';
+    hash: string;
+  }) => Promise<boolean>;
   sandbox?: boolean;
   sandboxImage?: string;
   maxSteps?: number;
@@ -68,6 +78,30 @@ export interface BootstrapOptions {
   debug?: boolean;
   directory?: string;
   configDir?: string;
+}
+
+export function createTtyTrustPrompt(): NonNullable<BootstrapOptions['trustPrompt']> {
+  return async ({ directory, configPath, reason }) => {
+    if (!process.stdin.isTTY) {
+      return false;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    try {
+      const label =
+        reason === 'changed'
+          ? `Project config changed since last approval (${configPath}).`
+          : `Untrusted project configuration detected (${configPath}).`;
+      const answer = await new Promise<string>((resolve) => {
+        rl.question(
+          `\n[yukt] ${label}\nAllow .yukt/config.json in "${directory}" to configure providers/MCP servers? [y/N]: `,
+          (ans) => resolve(ans),
+        );
+      });
+      return /^y(es)?$/i.test(answer.trim());
+    } finally {
+      rl.close();
+    }
+  };
 }
 
 export interface AppContext {
@@ -112,17 +146,51 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   const directory = options.directory || process.cwd();
   const logger = createLogger('yukt', { debug: options.debug, silent: options.json });
 
-  // ─── 1. Config ───────────────────────────────────────────────────────────
+  // ─── 1. Config & Project Trust Boundary ──────────────────────────────────
+  const trustStore = new ProjectTrustStore(options.configDir);
+  const trustStatus = trustStore.checkTrust(directory);
+  let projectTrusted = false;
+
+  if (trustStatus.hasConfig) {
+    if (options.trust === true) {
+      await trustStore.trustProject(directory);
+      projectTrusted = true;
+    } else if (trustStatus.trusted) {
+      projectTrusted = true;
+    } else if (options.headless) {
+      throw new Error(
+        `Refusing untrusted project configuration at "${trustStatus.configPath}" (${trustStatus.reason}). Inspect it and pass --trust if you trust this directory.`,
+      );
+    } else if (options.trust === false) {
+      projectTrusted = false;
+    } else if (options.trustPrompt) {
+      const approved = await options.trustPrompt({
+        directory,
+        configPath: trustStatus.configPath,
+        reason: trustStatus.reason === 'changed' ? 'changed' : 'untrusted',
+        hash: trustStatus.hash ?? '',
+      });
+      if (approved) {
+        await trustStore.trustProject(directory);
+        projectTrusted = true;
+      }
+    } else {
+      projectTrusted = false;
+    }
+  }
+
   const configManager = await ConfigManager.create(options.configDir);
-  const projectConfig = await configManager.loadProjectConfig(directory);
-  const baseLimits = configManager.getLimits();
+  const projectConfig = await configManager.loadProjectConfig(directory, {
+    trusted: projectTrusted,
+  });
+  const baseLimits = projectConfig.limits;
   const limits = {
     ...baseLimits,
     ...(options.maxSteps !== undefined ? { maxAgentIterations: options.maxSteps } : {}),
     ...(options.maxCost !== undefined ? { maxCostUsd: options.maxCost } : {}),
   };
   const mode = (
-    options.yes ? 'auto' : options.mode || configManager.getMode() || 'edit'
+    options.yes ? 'auto' : options.mode || projectConfig.mode || 'edit'
   ) as ExecutionMode;
 
   const credentials = new FileCredentialStore(options.configDir);

@@ -273,6 +273,7 @@ describe('Phase 2 AgentRuntime tool error propagation and schema integration', (
         mode: 'auto',
         provider: 'local-custom',
         model: 'custom-mock-model',
+        trust: true,
       });
       expect(app.providerRegistry.get('local-custom')).toBeDefined();
       expect(app.providerRegistry.get('nvidia-local')).toBeDefined();

@@ -91,7 +91,11 @@ describe('Phase 5 Security: policy.yaml, SSRF web_fetch, and prompt-injection ta
           '  - tool: execute_command',
           '    command: "npm test*"',
           '    action: deny',
-          '    reason: User would deny npm test, but project first-match wins',
+          '    reason: User policy denies npm test; project allow must not loosen it',
+          '  - tool: execute_command',
+          '    command: "ls *"',
+          '    action: allow',
+          '    reason: User allows ls commands',
           '  - tool: execute_command',
           '    command: "curl *"',
           '    action: deny',
@@ -102,17 +106,17 @@ describe('Phase 5 Security: policy.yaml, SSRF web_fetch, and prompt-injection ta
 
       const engine = PolicyEngine.fromWorkspace({ workspaceDir: ws, configDir: cfg });
 
-      // First match wins (project rule beats user rule)
+      // User deny cannot be loosened by project allow
       const checkNpmTest = explainPolicyCheck('npm test -- --run', {
         directory: ws,
         configDir: cfg,
       });
-      expect(checkNpmTest.decision).toBe('allow');
-      expect(checkNpmTest.source).toBe('project');
+      expect(checkNpmTest.decision).toBe('deny');
+      expect(checkNpmTest.source).toBe('user');
 
-      // Chained command must NOT bypass via `npm test && rm -rf /tmp/x`
-      const chained = engine.evaluateCommand('npm test && rm -rf tmpdir', ws);
-      expect(chained).toBe('ask');
+      // Chained command must NOT bypass via `ls . && rm -rf tmpdir` or user-denied `npm test && ...`
+      expect(engine.evaluateCommand('ls . && rm -rf tmpdir', ws)).toBe('ask');
+      expect(engine.evaluateCommand('npm test && rm -rf tmpdir', ws)).toBe('deny');
 
       // User fallback rule denies curl
       const checkCurl = explainPolicyCheck('curl https://example.com', {

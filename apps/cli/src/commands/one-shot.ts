@@ -1,4 +1,4 @@
-import { bootstrap } from '../bootstrap/index.js';
+import { bootstrap, createTtyTrustPrompt } from '../bootstrap/index.js';
 import { SupervisorAgent } from '@yukt/agents';
 import type { PermissionAction, Tool } from '@yukt/tools';
 import path from 'path';
@@ -10,6 +10,7 @@ export interface OneShotOptions {
   free?: boolean;
   resume?: string | boolean;
   mode?: string;
+  trust?: boolean;
   sandbox?: boolean;
   debug?: boolean;
   directory?: string;
@@ -20,7 +21,11 @@ export async function runOneShot(prompt: string, options: OneShotOptions) {
 
   let appContext;
   try {
-    appContext = await bootstrap({ ...options, directory: dir });
+    appContext = await bootstrap({
+      ...options,
+      directory: dir,
+      trustPrompt: createTtyTrustPrompt(),
+    });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[yukt] Failed to initialize: ${msg}`);

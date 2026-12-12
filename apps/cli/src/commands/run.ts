@@ -10,6 +10,7 @@ export interface HeadlessRunOptions {
   resume?: string | boolean;
   mode?: string;
   yes?: boolean;
+  trust?: boolean;
   sandbox?: boolean;
   maxSteps?: number;
   maxCost?: number;
@@ -56,6 +57,7 @@ export async function executeHeadlessRun(
     ...options,
     directory: dir,
     json: true,
+    headless: true,
   });
 
   const controller = new AbortController();

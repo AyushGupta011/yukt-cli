@@ -82,7 +82,10 @@ export class ConfigManager {
     await fs.writeJson(configPath, this.config, { spaces: 2 });
   }
 
-  async loadProjectConfig(projectDir: string): Promise<YuktConfig> {
+  async loadProjectConfig(projectDir: string, options?: { trusted?: boolean }): Promise<YuktConfig> {
+    if (!options?.trusted) {
+      return this.config;
+    }
     const projectConfigPath = path.join(projectDir, '.yukt', 'config.json');
     if (await fs.pathExists(projectConfigPath)) {
       try {

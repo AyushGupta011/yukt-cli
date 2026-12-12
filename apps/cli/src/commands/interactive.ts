@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { render } from 'ink';
 import path from 'path';
 import { App, AppController } from '@yukt/tui';
-import { bootstrap, AppContext } from '../bootstrap/index.js';
+import { bootstrap, AppContext, createTtyTrustPrompt } from '../bootstrap/index.js';
 import { handleCommand } from './slash-commands.js';
 import { SupervisorAgent } from '@yukt/agents';
 import { Tool } from '@yukt/tools';
@@ -13,6 +13,7 @@ export interface InteractiveOptions {
   free?: boolean;
   resume?: string | boolean;
   mode?: string;
+  trust?: boolean;
   sandbox?: boolean;
   debug?: boolean;
   directory?: string;
@@ -24,7 +25,11 @@ export async function startInteractive(options: InteractiveOptions) {
   // Bootstrap all services
   let appContext: AppContext;
   try {
-    appContext = await bootstrap({ ...options, directory: dir });
+    appContext = await bootstrap({
+      ...options,
+      directory: dir,
+      trustPrompt: createTtyTrustPrompt(),
+    });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[yukt] Failed to initialize: ${msg}`);

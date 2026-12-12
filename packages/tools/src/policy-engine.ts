@@ -486,6 +486,17 @@ function isReadOnlySegmentAllowed(segment: string, workspaceDir?: string): Polic
   return 'ask';
 }
 
+const DECISION_RANK: Record<PolicyDecision, number> = {
+  allow: 0,
+  ask: 1,
+  deny: 2,
+  block: 3,
+};
+
+function decisionRank(decision: PolicyDecision): number {
+  return DECISION_RANK[decision];
+}
+
 export class PolicyEngine {
   private rules: PolicyRule[] = [];
   private loadedFiles: string[] = [];
@@ -581,13 +592,195 @@ export class PolicyEngine {
   private matchCustomRules(
     toolName: string,
     fields: { command?: string; path?: string; argument: string; target: string },
+    scope: 'non-project' | 'project' | 'all' = 'non-project',
   ): PolicyRule | undefined {
     for (const rule of this.rules) {
+      if (scope === 'non-project' && rule.source === 'project') continue;
+      if (scope === 'project' && rule.source !== 'project') continue;
       if (this.doesRuleMatch(rule, toolName, fields)) {
         return rule;
       }
     }
     return undefined;
+  }
+
+  private findTighteningProjectRule(
+    toolName: string,
+    fieldsList: Array<{ command?: string; path?: string; argument: string; target: string }>,
+    currentDecision: PolicyDecision,
+    baseExplicit?: boolean,
+  ): PolicyRule | undefined {
+    let bestRule: PolicyRule | undefined;
+    let bestRank = decisionRank(currentDecision);
+    for (const rule of this.rules) {
+      if (rule.source !== 'project') continue;
+      const rRank = decisionRank(rule.decision);
+      const sharpensDefaultAsk =
+        !baseExplicit && rule.decision === currentDecision && rule.decision !== 'allow' && !bestRule;
+      if (rRank <= bestRank && !sharpensDefaultAsk) continue;
+      for (const fields of fieldsList) {
+        if (this.doesRuleMatch(rule, toolName, fields)) {
+          bestRule = rule;
+          bestRank = rRank;
+          break;
+        }
+      }
+    }
+    return bestRule;
+  }
+
+  private applyProjectTightening(
+    base: PolicyEvaluationResult,
+    toolName: string,
+    fieldsList: Array<{ command?: string; path?: string; argument: string; target: string }>,
+  ): PolicyEvaluationResult {
+    const stricter = this.findTighteningProjectRule(
+      toolName,
+      fieldsList,
+      base.decision,
+      base.explicitRule,
+    );
+    if (!stricter) {
+      return base;
+    }
+    return {
+      ...base,
+      decision: stricter.decision,
+      reason: stricter.reason,
+      source: 'project',
+      explicitRule: true,
+      matchedRule: stricter,
+      loadedPolicyFiles: this.loadedFiles,
+    };
+  }
+
+  private evaluateBaseCommandWithDetails(
+    command: string,
+    parsed: ParsedCommand,
+    workspaceDir?: string,
+  ): PolicyEvaluationResult {
+    const trimmed = command.trim();
+    const fullFields = {
+      command: trimmed,
+      argument: trimmed,
+      target: trimmed,
+    };
+
+    // Check explicit non-project custom / user YAML rules (first match wins)
+    const customRule = this.matchCustomRules('execute_command', fullFields, 'non-project');
+    if (customRule) {
+      const isCompound =
+        parsed.segments.length > 1 ||
+        parsed.hasSubshell ||
+        parsed.hasWrapper ||
+        parsed.hasRedirection ||
+        parsed.unclosedQuote;
+
+      if (customRule.decision !== 'allow' || !isCompound) {
+        return {
+          decision: customRule.decision,
+          reason: customRule.reason,
+          source: customRule.source ?? 'programmatic',
+          explicitRule: true,
+          matchedRule: customRule,
+          segments: parsed.segments,
+          loadedPolicyFiles: this.loadedFiles,
+        };
+      }
+
+      if (!parsed.unclosedQuote && !parsed.hasSubshell && !parsed.hasWrapper) {
+        let compoundDecision: PolicyDecision = 'allow';
+        for (const seg of parsed.segments) {
+          const segRule = this.matchCustomRules(
+            'execute_command',
+            { command: seg, argument: seg, target: seg },
+            'non-project',
+          );
+          if (segRule) {
+            if (segRule.decision === 'deny' || segRule.decision === 'block') {
+              return {
+                decision: segRule.decision,
+                reason: segRule.reason,
+                source: segRule.source ?? 'programmatic',
+                explicitRule: true,
+                matchedRule: segRule,
+                segments: parsed.segments,
+                loadedPolicyFiles: this.loadedFiles,
+              };
+            }
+            if (segRule.decision === 'ask') {
+              compoundDecision = 'ask';
+            }
+          } else if (isReadOnlySegmentAllowed(seg, workspaceDir) !== 'allow') {
+            compoundDecision = 'ask';
+          }
+        }
+        return {
+          decision: compoundDecision,
+          reason:
+            compoundDecision === 'allow'
+              ? customRule.reason
+              : 'Compound command contains segments requiring approval.',
+          source: compoundDecision === 'allow' ? (customRule.source ?? 'programmatic') : 'default',
+          explicitRule: compoundDecision === 'allow',
+          matchedRule: compoundDecision === 'allow' ? customRule : undefined,
+          segments: parsed.segments,
+          loadedPolicyFiles: this.loadedFiles,
+        };
+      }
+    }
+
+    if (parsed.unclosedQuote || parsed.hasSubshell || parsed.hasWrapper || parsed.hasRedirection) {
+      return {
+        decision: 'ask',
+        reason: 'Command uses shell subshells, wrappers, redirection, or unclosed quotes.',
+        source: 'default',
+        segments: parsed.segments,
+        loadedPolicyFiles: this.loadedFiles,
+      };
+    }
+
+    let overall: PolicyDecision = 'allow';
+    for (const seg of parsed.segments) {
+      const segRule = this.matchCustomRules(
+        'execute_command',
+        { command: seg, argument: seg, target: seg },
+        'non-project',
+      );
+      const segDecision = segRule ? segRule.decision : isReadOnlySegmentAllowed(seg, workspaceDir);
+      if (segDecision === 'block') {
+        return {
+          decision: 'block',
+          reason: segRule?.reason ?? 'Segment blocked by policy.',
+          source: segRule?.source ?? 'safety',
+          segments: parsed.segments,
+          loadedPolicyFiles: this.loadedFiles,
+        };
+      }
+      if (segDecision === 'deny') {
+        return {
+          decision: 'deny',
+          reason: segRule?.reason ?? `Command segment "${seg}" denied by policy.`,
+          source: segRule?.source ?? 'safety',
+          segments: parsed.segments,
+          loadedPolicyFiles: this.loadedFiles,
+        };
+      }
+      if (segDecision === 'ask') {
+        overall = 'ask';
+      }
+    }
+
+    return {
+      decision: overall,
+      reason:
+        overall === 'allow'
+          ? 'All command segments match the read-only allowlist or allow policy.'
+          : 'Default bash/command policy is ask unless read-only or explicitly allowed.',
+      source: 'default',
+      segments: parsed.segments,
+      loadedPolicyFiles: this.loadedFiles,
+    };
   }
 
   private evaluateCommandWithDetails(
@@ -653,128 +846,13 @@ export class PolicyEngine {
       }
     }
 
-    // Check explicit custom / YAML rules (first match wins)
-    const fullFields = {
-      command: trimmed,
-      argument: trimmed,
-      target: trimmed,
-    };
-    const customRule = this.matchCustomRules('execute_command', fullFields);
-    if (customRule) {
-      // Security: an `allow` rule on `ls*` must not auto-allow chained `ls; rm x` unless every segment is allowed
-      const isCompound =
-        parsed.segments.length > 1 ||
-        parsed.hasSubshell ||
-        parsed.hasWrapper ||
-        parsed.hasRedirection ||
-        parsed.unclosedQuote;
-
-      if (customRule.decision !== 'allow' || !isCompound) {
-        return {
-          decision: customRule.decision,
-          reason: customRule.reason,
-          source: customRule.source ?? 'programmatic',
-          explicitRule: true,
-          matchedRule: customRule,
-          segments: parsed.segments,
-          loadedPolicyFiles: this.loadedFiles,
-        };
-      }
-
-      // Compound command matched an allow rule on the full string: verify EVERY segment independently
-      if (!parsed.unclosedQuote && !parsed.hasSubshell && !parsed.hasWrapper) {
-        let compoundDecision: PolicyDecision = 'allow';
-        for (const seg of parsed.segments) {
-          const segRule = this.matchCustomRules('execute_command', {
-            command: seg,
-            argument: seg,
-            target: seg,
-          });
-          if (segRule) {
-            if (segRule.decision === 'deny' || segRule.decision === 'block') {
-              return {
-                decision: segRule.decision,
-                reason: segRule.reason,
-                source: segRule.source ?? 'programmatic',
-                explicitRule: true,
-                matchedRule: segRule,
-                segments: parsed.segments,
-                loadedPolicyFiles: this.loadedFiles,
-              };
-            }
-            if (segRule.decision === 'ask') {
-              compoundDecision = 'ask';
-            }
-          } else if (isReadOnlySegmentAllowed(seg, workspaceDir) !== 'allow') {
-            compoundDecision = 'ask';
-          }
-        }
-        return {
-          decision: compoundDecision,
-          reason:
-            compoundDecision === 'allow'
-              ? customRule.reason
-              : 'Compound command contains segments requiring approval.',
-          source: compoundDecision === 'allow' ? (customRule.source ?? 'programmatic') : 'default',
-          explicitRule: compoundDecision === 'allow',
-          matchedRule: compoundDecision === 'allow' ? customRule : undefined,
-          segments: parsed.segments,
-          loadedPolicyFiles: this.loadedFiles,
-        };
-      }
-    }
-
-    if (parsed.unclosedQuote || parsed.hasSubshell || parsed.hasWrapper || parsed.hasRedirection) {
-      return {
-        decision: 'ask',
-        reason: 'Command uses shell subshells, wrappers, redirection, or unclosed quotes.',
-        source: 'default',
-        segments: parsed.segments,
-        loadedPolicyFiles: this.loadedFiles,
-      };
-    }
-
-    let overall: PolicyDecision = 'allow';
-    for (const seg of parsed.segments) {
-      const segRule = this.matchCustomRules('execute_command', {
-        command: seg,
-        argument: seg,
-        target: seg,
-      });
-      const segDecision = segRule ? segRule.decision : isReadOnlySegmentAllowed(seg, workspaceDir);
-      if (segDecision === 'block') {
-        return {
-          decision: 'block',
-          reason: segRule?.reason ?? 'Segment blocked by policy.',
-          source: segRule?.source ?? 'safety',
-          segments: parsed.segments,
-          loadedPolicyFiles: this.loadedFiles,
-        };
-      }
-      if (segDecision === 'deny') {
-        return {
-          decision: 'deny',
-          reason: segRule?.reason ?? `Command segment "${seg}" denied by policy.`,
-          source: segRule?.source ?? 'safety',
-          segments: parsed.segments,
-          loadedPolicyFiles: this.loadedFiles,
-        };
-      }
-      if (segDecision === 'ask') {
-        overall = 'ask';
-      }
-    }
-
-    return {
-      decision: overall,
-      reason:
-        overall === 'allow'
-          ? 'All command segments match the read-only allowlist or allow policy.'
-          : 'Default bash/command policy is ask unless read-only or explicitly allowed.',
-      source: 'default',
-      segments: parsed.segments,
-      loadedPolicyFiles: this.loadedFiles,
-    };
+    const base = this.evaluateBaseCommandWithDetails(command, parsed, workspaceDir);
+    const projectFields = [
+      { command: trimmed, argument: trimmed, target: trimmed },
+      ...parsed.segments.map((seg) => ({ command: seg, argument: seg, target: seg })),
+    ];
+    // Project policy may ONLY tighten (allow -> ask/deny/block, ask -> deny/block)
+    return this.applyProjectTightening(base, 'execute_command', projectFields);
   }
 
   evaluateInputWithExplanation(
@@ -805,14 +883,16 @@ export class PolicyEngine {
       return this.evaluateCommandWithDetails(commandStr, workspaceDir);
     }
 
-    const matchedRule = this.matchCustomRules(toolName, {
+    const fields = {
       command: commandStr,
       path: pathStr,
       argument: argumentStr,
       target: targetStr,
-    });
+    };
+    const matchedRule = this.matchCustomRules(toolName, fields, 'non-project');
+    let base: PolicyEvaluationResult;
     if (matchedRule) {
-      return {
+      base = {
         decision: matchedRule.decision,
         reason: matchedRule.reason,
         source: matchedRule.source ?? 'programmatic',
@@ -820,59 +900,55 @@ export class PolicyEngine {
         matchedRule,
         loadedPolicyFiles: this.loadedFiles,
       };
-    }
-
-    if (BUILTIN_DENY_TOOLS.has(toolName)) {
-      return {
+    } else if (BUILTIN_DENY_TOOLS.has(toolName)) {
+      base = {
         decision: 'deny',
         reason: `${toolName} is denied by default policy.`,
         source: 'default',
         loadedPolicyFiles: this.loadedFiles,
       };
-    }
-
-    if (toolName.startsWith('mcp__')) {
-      return {
+    } else if (toolName.startsWith('mcp__')) {
+      base = {
         decision: 'ask',
         reason: 'MCP tools require approval by default.',
         source: 'default',
         loadedPolicyFiles: this.loadedFiles,
       };
-    }
-
-    if (BUILTIN_ASK_TOOLS.has(toolName)) {
-      return {
+    } else if (BUILTIN_ASK_TOOLS.has(toolName)) {
+      base = {
         decision: 'ask',
         reason: `${toolName} defaults to ask policy.`,
         source: 'default',
         loadedPolicyFiles: this.loadedFiles,
       };
-    }
-
-    if (BUILTIN_SAFE_TOOLS.has(toolName)) {
+    } else if (BUILTIN_SAFE_TOOLS.has(toolName)) {
       if (toolObj?.policy.riskLevel === 'critical') {
-        return {
+        base = {
           decision: 'block',
           reason: 'Critical risk tool blocked by policy.',
           source: 'safety',
           loadedPolicyFiles: this.loadedFiles,
         };
+      } else {
+        base = {
+          decision: 'allow',
+          reason: 'Built-in read-only/workspace tool allowed by default policy.',
+          source: 'default',
+          loadedPolicyFiles: this.loadedFiles,
+        };
       }
-      return {
-        decision: 'allow',
-        reason: 'Built-in read-only/workspace tool allowed by default policy.',
+    } else {
+      // Default deny for unknown tools
+      base = {
+        decision: 'deny',
+        reason: `Unknown tool "${toolName}" is denied by default policy (add an explicit rule in policy.yaml to allow or ask).`,
         source: 'default',
         loadedPolicyFiles: this.loadedFiles,
       };
     }
 
-    // Default deny for unknown tools
-    return {
-      decision: 'deny',
-      reason: `Unknown tool "${toolName}" is denied by default policy (add an explicit rule in policy.yaml to allow or ask).`,
-      source: 'default',
-      loadedPolicyFiles: this.loadedFiles,
-    };
+    // Project policy may ONLY tighten (allow -> ask/deny/block, ask -> deny/block)
+    return this.applyProjectTightening(base, toolName, [fields]);
   }
 
   evaluateWithReason(

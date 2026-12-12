@@ -611,6 +611,7 @@ async function runSingleEvalTrial(
         mode: 'auto',
         yes: true,
         json: true,
+        trust: true,
       });
       try {
         app.eventBus.on('model.request.started', () => {

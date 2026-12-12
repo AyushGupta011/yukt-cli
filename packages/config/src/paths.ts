@@ -33,6 +33,10 @@ export function getSessionsDbPath(configDir?: string): string {
   return path.join(getConfigDir(configDir), 'sessions.db');
 }
 
+export function getTrustedProjectsPath(configDir?: string): string {
+  return path.join(getConfigDir(configDir), 'trusted-projects.json');
+}
+
 export function getBackupsDir(configDir?: string): string {
   return path.join(getConfigDir(configDir), 'backups');
 }
