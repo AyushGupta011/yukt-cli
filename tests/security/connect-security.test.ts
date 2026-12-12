@@ -15,7 +15,7 @@ import { handleCommand } from '../../apps/cli/src/commands/slash-commands.js';
 import { getCredentialsPath } from '../../packages/config/src/index.js';
 import { FakeModel } from '../../packages/models/src/index.js';
 import type { YuktEvent } from '../../packages/shared/src/index.js';
-import { InputDialog, InputPrompt } from '@yukt/tui';
+import { InputDialog, InputPrompt } from '../../packages/tui/src/index.js';
 
 // Resolve react & ink through packages/tui so @yukt/tui and test share one React/Ink instance under pnpm
 const tuiRequire = createRequire(pathToFileURL(path.resolve(process.cwd(), 'packages/tui/package.json')).href);
