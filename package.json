@@ -4,7 +4,7 @@
   "private": true,
   "description": "Yukt — Autonomous Coding Intelligence CLI",
   "engines": {
-    "node": ">=20.0.0"
+    "node": "^20.19.0 || ^22.13.0 || >=24.0.0"
   },
   "workspaces": [
     "apps/*",

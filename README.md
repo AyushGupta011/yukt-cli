@@ -25,7 +25,7 @@ Yukt is a terminal coding intelligence CLI featuring a bounded tool loop, declar
 ### Run with `npx` or Install Globally (`npm`)
 
 ```bash
-# Run directly with npx (Node >= 20 required)
+# Run directly with npx (Node >= 20.19 or 22.13+ required)
 npx yukt --help
 
 # Or install globally
