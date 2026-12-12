@@ -80,12 +80,23 @@ export interface BootstrapOptions {
   configDir?: string;
 }
 
-export function createTtyTrustPrompt(): NonNullable<BootstrapOptions['trustPrompt']> {
+export interface TtyTrustPromptIo {
+  input?: NodeJS.ReadableStream;
+  output?: NodeJS.WritableStream;
+  isTTY?: boolean;
+}
+
+export function createTtyTrustPrompt(
+  io?: TtyTrustPromptIo,
+): NonNullable<BootstrapOptions['trustPrompt']> {
   return async ({ directory, configPath, reason }) => {
-    if (!process.stdin.isTTY) {
+    const inputStream = io?.input ?? process.stdin;
+    const outputStream = io?.output ?? process.stderr;
+    const isTty = io?.isTTY ?? Boolean((inputStream as { isTTY?: boolean }).isTTY);
+    if (!isTty) {
       return false;
     }
-    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    const rl = readline.createInterface({ input: inputStream, output: outputStream });
     try {
       const label =
         reason === 'changed'

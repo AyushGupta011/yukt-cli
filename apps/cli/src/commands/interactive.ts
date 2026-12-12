@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { render } from 'ink';
 import path from 'path';
 import { App, AppController } from '@yukt/tui';
-import { bootstrap, AppContext, createTtyTrustPrompt } from '../bootstrap/index.js';
+import { bootstrap, AppContext, BootstrapOptions, createTtyTrustPrompt } from '../bootstrap/index.js';
 import { handleCommand } from './slash-commands.js';
 import { SupervisorAgent } from '@yukt/agents';
 import { Tool } from '@yukt/tools';
@@ -14,9 +14,20 @@ export interface InteractiveOptions {
   resume?: string | boolean;
   mode?: string;
   trust?: boolean;
+  trustPrompt?: BootstrapOptions['trustPrompt'];
   sandbox?: boolean;
   debug?: boolean;
   directory?: string;
+  configDir?: string;
+}
+
+export async function initializeInteractiveSession(options: InteractiveOptions): Promise<AppContext> {
+  const dir = options.directory ? path.resolve(options.directory) : process.cwd();
+  return bootstrap({
+    ...options,
+    directory: dir,
+    trustPrompt: options.trustPrompt ?? createTtyTrustPrompt(),
+  });
 }
 
 export async function startInteractive(options: InteractiveOptions) {
@@ -25,11 +36,7 @@ export async function startInteractive(options: InteractiveOptions) {
   // Bootstrap all services
   let appContext: AppContext;
   try {
-    appContext = await bootstrap({
-      ...options,
-      directory: dir,
-      trustPrompt: createTtyTrustPrompt(),
-    });
+    appContext = await initializeInteractiveSession(options);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[yukt] Failed to initialize: ${msg}`);
