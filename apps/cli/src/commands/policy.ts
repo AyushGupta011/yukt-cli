@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { ProjectTrustStore } from '@yukt/config';
 import { PolicyEngine, PolicyEvaluationResult } from '@yukt/tools';
 
 export interface PolicyCheckOptions {
@@ -7,6 +8,7 @@ export interface PolicyCheckOptions {
   url?: string;
   directory?: string;
   configDir?: string;
+  trust?: boolean;
   json?: boolean;
 }
 
@@ -35,9 +37,14 @@ export function explainPolicyCheck(
   const workspaceDir = options.directory ? path.resolve(options.directory) : process.cwd();
   const toolName = options.tool || 'execute_command';
 
+  const trustStore = new ProjectTrustStore(options.configDir);
+  const trustStatus = trustStore.checkTrust(workspaceDir);
+  const trustedDirectory = options.trust ?? trustStatus.trusted;
+
   const engine = PolicyEngine.fromWorkspace({
     workspaceDir,
     configDir: options.configDir,
+    trustedDirectory,
   });
 
   const input: Record<string, unknown> = {};
@@ -52,7 +59,11 @@ export function explainPolicyCheck(
     input.argument = target;
   }
 
-  const evalRes = engine.evaluateInputWithExplanation(toolName, input, workspaceDir);
+  const evalRes = engine.evaluateToolPolicy({
+    toolName,
+    input,
+    workspaceDir,
+  });
 
   return {
     tool: toolName,

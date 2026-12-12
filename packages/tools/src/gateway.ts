@@ -1,6 +1,5 @@
 import { Tool, ToolContext, PermissionAction, ToolSafetyGuard } from './types.js';
 import { PolicyDecision, PolicyEngine } from './policy-engine.js';
-import { isPrivilegedTool } from './permission-manager.js';
 import { SecretDetector, ToolResult } from '@yukt/shared';
 
 const gatewaySecretDetector = new SecretDetector();
@@ -216,16 +215,24 @@ export class ToolGateway {
 
     try {
       const parsedInput = tool.inputSchema.parse(input);
-      const inputObj = (parsedInput && typeof parsedInput === 'object'
-        ? parsedInput
-        : {}) as Record<string, unknown>;
 
-      // 1. PolicyEngine evaluation (including .yukt/policy.yaml, git_push/git_commit, command policy, default-deny unknown)
-      const evaluated = this.policyEngine.evaluateWithReason(tool, parsedInput, context.workspaceDir);
-      let decision: PolicyDecision = evaluated.decision;
-      let decisionReason: string | undefined = evaluated.reason;
-      const forceAskFromPolicy = Boolean(evaluated.explicitRule && evaluated.decision === 'ask');
-      const allowBypassedDefaultAsk = Boolean(evaluated.explicitRule && evaluated.decision === 'allow');
+      // Prompt-injection taint lock state
+      const tainted = Boolean(context.injectionTainted || context.permissions.isInjectionTainted?.());
+      if (tainted) {
+        context.permissions.setInjectionTainted?.(true);
+      }
+
+      // Single source of truth for policy + safety decision (shared with `yukt policy check`)
+      const evaluated = this.policyEngine.evaluateToolPolicy({
+        toolName: tool.name,
+        toolObj: tool,
+        input: parsedInput,
+        workspaceDir: context.workspaceDir,
+        injectionTainted: tainted,
+      });
+      const decision: PolicyDecision = evaluated.decision;
+      const decisionReason: string | undefined = evaluated.reason;
+      const forceAskFromPolicy = evaluated.forceAskFromPolicy;
 
       if (decision === 'block' || decision === 'deny') {
         context.onPolicyDecision?.({ toolName: tool.name, decision, reason: decisionReason });
@@ -233,73 +240,6 @@ export class ToolGateway {
           ? `Execution blocked by policy engine (${decision}): ${evaluated.reason}`
           : `Execution blocked by policy engine: ${decision}`;
         return { success: false, output: '', error: msg, durationMs: Date.now() - startTime };
-      }
-
-      // 2. SafetyLayer validation (WorkspaceGuard + CommandClassifier)
-      if (this.safety) {
-        if (typeof inputObj.path === 'string') {
-          const pathCheck = this.safety.validatePath(inputObj.path, context.workspaceDir);
-          if (!pathCheck.allowed || pathCheck.action === 'block' || pathCheck.action === 'deny') {
-            context.onPolicyDecision?.({
-              toolName: tool.name,
-              decision: pathCheck.action,
-              reason: pathCheck.reason,
-            });
-            return {
-              success: false,
-              output: '',
-              error: pathCheck.reason || 'Path blocked by safety policy.',
-              durationMs: Date.now() - startTime,
-            };
-          }
-        }
-        if (typeof inputObj.cwd === 'string') {
-          const cwdCheck = this.safety.validatePath(inputObj.cwd, context.workspaceDir);
-          if (!cwdCheck.allowed || cwdCheck.action === 'block' || cwdCheck.action === 'deny') {
-            context.onPolicyDecision?.({
-              toolName: tool.name,
-              decision: cwdCheck.action,
-              reason: cwdCheck.reason,
-            });
-            return {
-              success: false,
-              output: '',
-              error: cwdCheck.reason || 'Working directory blocked by safety policy.',
-              durationMs: Date.now() - startTime,
-            };
-          }
-        }
-        if (tool.name === 'execute_command' && typeof inputObj.command === 'string') {
-          const cmdCheck = this.safety.validateCommand(inputObj.command, context.workspaceDir);
-          if (!cmdCheck.allowed || cmdCheck.action === 'block' || cmdCheck.action === 'deny') {
-            context.onPolicyDecision?.({
-              toolName: tool.name,
-              decision: cmdCheck.action,
-              reason: cmdCheck.reason,
-            });
-            return {
-              success: false,
-              output: '',
-              error: cmdCheck.reason || 'Command blocked by safety policy.',
-              durationMs: Date.now() - startTime,
-            };
-          }
-          if (cmdCheck.action === 'ask' && !allowBypassedDefaultAsk) {
-            decision = 'ask';
-            decisionReason = cmdCheck.reason || decisionReason;
-          }
-        }
-      }
-
-      // 3. Injection-taint lock: if a prior untrusted tool flagged prompt injection,
-      // prevent auto-approval (including YAML `allow` rules) on subsequent privileged tools
-      const tainted = Boolean(context.injectionTainted || context.permissions.isInjectionTainted?.());
-      if (tainted) {
-        context.permissions.setInjectionTainted?.(true);
-      }
-      if (tainted && decision === 'allow' && isPrivilegedTool(tool)) {
-        decision = 'ask';
-        decisionReason = 'Prompt injection detected earlier in session; auto-approval disabled.';
       }
 
       context.onPolicyDecision?.({ toolName: tool.name, decision, reason: decisionReason });

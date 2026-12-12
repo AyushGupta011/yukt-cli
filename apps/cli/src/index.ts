@@ -73,6 +73,7 @@ policyCmd
   .option('--path <path>', 'Path argument when checking file tools')
   .option('--url <url>', 'URL argument when checking web_fetch')
   .option('--directory <dir>', 'Workspace directory containing .yukt/policy.yaml')
+  .option('--trust', 'Evaluate policy as a trusted project directory')
   .option('--json', 'Output JSON')
   .action(async (target, options) => {
     await runPolicyCheckCommand(target, options);

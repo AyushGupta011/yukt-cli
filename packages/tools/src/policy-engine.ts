@@ -10,6 +10,7 @@ import {
   isPathWithinWorkspace,
   isSelfModificationDeniedWritePath,
   isSensitiveFile,
+  resolveSafePath,
 } from './filesystem/path-security.js';
 import {
   LoadedPolicyRule,
@@ -42,6 +43,34 @@ export interface PolicyEvaluationResult {
   matchedRule?: PolicyRule;
   segments?: string[];
   loadedPolicyFiles?: string[];
+}
+
+export interface UnifiedPolicyEvaluationResult extends PolicyEvaluationResult {
+  forceAskFromPolicy: boolean;
+  allowBypassedDefaultAsk: boolean;
+}
+
+const PRIVILEGED_EDIT_TOOL_NAMES = new Set(['edit_file', 'write_file', 'create_file']);
+
+export function isPrivilegedToolForPolicy(toolName: string, toolObj?: Tool): boolean {
+  if (toolObj) {
+    if (
+      toolObj.policy.requiresApproval ||
+      toolObj.policy.destructive ||
+      toolObj.policy.riskLevel === 'high' ||
+      toolObj.policy.riskLevel === 'critical'
+    ) {
+      return true;
+    }
+  }
+  return (
+    PRIVILEGED_EDIT_TOOL_NAMES.has(toolName) ||
+    toolName === 'execute_command' ||
+    toolName === 'git_commit' ||
+    toolName === 'git_push' ||
+    toolName === 'web_fetch' ||
+    toolName.startsWith('mcp__')
+  );
 }
 
 const BUILTIN_SAFE_TOOLS = new Set([
@@ -1817,6 +1846,16 @@ export class PolicyEngine {
       }
     }
 
+    if (/(?:^|\s|;|&|\|)cd\s+(?:\.\.|\/|~|[a-zA-Z]:\\)/.test(command)) {
+      return {
+        decision: 'block',
+        reason: 'Command attempts to change directory outside workspace.',
+        source: 'safety',
+        segments: parsed.segments,
+        loadedPolicyFiles: this.loadedFiles,
+      };
+    }
+
     for (const seg of parsed.segments) {
       if (segmentReferencesSensitiveFile(seg, workspaceDir)) {
         return {
@@ -1898,10 +1937,12 @@ export class PolicyEngine {
     input: unknown,
     workspaceDir?: string,
     toolObj?: Tool,
+    options?: { injectionTainted?: boolean },
   ): PolicyEvaluationResult {
     const inputObj = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
     const commandStr = typeof inputObj.command === 'string' ? inputObj.command : undefined;
     const pathStr = typeof inputObj.path === 'string' ? inputObj.path : undefined;
+    const cwdStr = typeof inputObj.cwd === 'string' ? inputObj.cwd : undefined;
     const urlStr = typeof inputObj.url === 'string' ? inputObj.url : undefined;
     const argumentStr =
       commandStr ?? pathStr ?? urlStr ?? (typeof input === 'string' ? input : JSON.stringify(inputObj));
@@ -1930,8 +1971,51 @@ export class PolicyEngine {
       };
     }
 
+    // Workspace containment and canonical target sensitivity checks (parity for path and cwd)
+    for (const candidatePath of [pathStr, cwdStr]) {
+      if (!candidatePath || !workspaceDir) continue;
+      try {
+        const resolved = resolveSafePath(candidatePath, workspaceDir, { allowSensitive: true });
+        if (isSensitiveFile(candidatePath) || isSensitiveFile(resolved)) {
+          return {
+            decision: 'deny',
+            reason: `Path "${candidatePath}" is a sensitive file protected by policy.`,
+            source: 'safety',
+            loadedPolicyFiles: this.loadedFiles,
+          };
+        }
+      } catch (err) {
+        return {
+          decision: 'block',
+          reason:
+            err instanceof Error
+              ? err.message
+              : 'Path traverses outside the workspace directory.',
+          source: 'safety',
+          loadedPolicyFiles: this.loadedFiles,
+        };
+      }
+    }
+
+    const finalize = (res: PolicyEvaluationResult): PolicyEvaluationResult => {
+      if (
+        options?.injectionTainted &&
+        res.decision === 'allow' &&
+        isPrivilegedToolForPolicy(toolName, toolObj)
+      ) {
+        return {
+          ...res,
+          decision: 'ask',
+          reason: 'Prompt injection detected earlier in session; auto-approval disabled.',
+          source: 'safety',
+          explicitRule: true,
+        };
+      }
+      return res;
+    };
+
     if (toolName === 'execute_command' && commandStr !== undefined) {
-      return this.evaluateCommandWithDetails(commandStr, workspaceDir);
+      return finalize(this.evaluateCommandWithDetails(commandStr, workspaceDir));
     }
 
     const fields = {
@@ -1961,7 +2045,7 @@ export class PolicyEngine {
               explicitRule: true,
               loadedPolicyFiles: this.loadedFiles,
             };
-      return this.applyProjectTightening(strictBase, toolName, [fields]);
+      return finalize(this.applyProjectTightening(strictBase, toolName, [fields]));
     }
     const matchedRule = this.matchCustomRules(toolName, fields, 'non-project');
     let base: PolicyEvaluationResult;
@@ -2030,7 +2114,28 @@ export class PolicyEngine {
     }
 
     // Project policy may ONLY tighten (allow -> ask/deny/block, ask -> deny/block)
-    return this.applyProjectTightening(base, toolName, [fields]);
+    return finalize(this.applyProjectTightening(base, toolName, [fields]));
+  }
+
+  evaluateToolPolicy(params: {
+    toolName: string;
+    input: unknown;
+    workspaceDir?: string;
+    toolObj?: Tool;
+    injectionTainted?: boolean;
+  }): UnifiedPolicyEvaluationResult {
+    const res = this.evaluateInputWithExplanation(
+      params.toolName,
+      params.input,
+      params.workspaceDir,
+      params.toolObj,
+      { injectionTainted: params.injectionTainted },
+    );
+    return {
+      ...res,
+      forceAskFromPolicy: Boolean(res.explicitRule && res.decision === 'ask'),
+      allowBypassedDefaultAsk: Boolean(res.explicitRule && res.decision === 'allow'),
+    };
   }
 
   evaluateWithReason(
@@ -2038,7 +2143,12 @@ export class PolicyEngine {
     input: unknown,
     workspaceDir?: string,
   ): PolicyEvaluationResult {
-    return this.evaluateInputWithExplanation(tool.name, input, workspaceDir, tool);
+    return this.evaluateToolPolicy({
+      toolName: tool.name,
+      input,
+      workspaceDir,
+      toolObj: tool,
+    });
   }
 
   evaluate(tool: Tool, input: unknown, workspaceDir?: string): PolicyDecision {
