@@ -164,3 +164,109 @@ describe('Phase 9.4: Extended sensitive-file list across read, list/search, comm
     }
   });
 });
+
+const PHASE9B_DENIED_FILES = [
+  '.git/config',
+  '.git/HEAD',
+  'infra/prod.tfvars',
+  'vault/passwords.kdbx',
+  'secrets.yaml',
+  'config/secrets.json',
+  'tokens/api.secret',
+  '.vault-token',
+];
+
+describe('Phase 9b.A: .git/** read block and extended sensitive-file list (*.tfvars, *.kdbx, secrets.*, *.secret, .vault*)', () => {
+  const tempDirs: string[] = [];
+
+  function makeRepoWorkspace(populate: boolean): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yukt-9b-sens-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'safe.txt'), 'SAFE_DATA\n', 'utf8');
+    if (populate) {
+      fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.git', 'config'), '[core]\n\tTOP_SECRET_NEEDLE=1\n', 'utf8');
+      fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+      for (const rel of PHASE9B_DENIED_FILES) {
+        if (rel.startsWith('.git/')) continue;
+        const full = path.join(dir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, 'TOP_SECRET_NEEDLE=1\n', 'utf8');
+      }
+    }
+    return dir;
+  }
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it('denies read_file, list_directory, search_files, search_code, commands, and globs on .git/** and *.tfvars/*.kdbx/secrets.*/ *.secret/.vault*', async () => {
+    const ws = makeRepoWorkspace(true);
+    const ctx: ToolContext = {
+      workspaceDir: ws,
+      sessionId: '9b-sens',
+      signal: new AbortController().signal,
+      permissions: new AutoPermissionManager(),
+      logger: console as unknown as ToolContext['logger'],
+    };
+
+    const policy = new PolicyEngine({ trustedDirectory: true });
+
+    // Specific required command & read_file assertions
+    expect(policy.evaluateCommand('cat .git/config', ws)).toBe('deny');
+    expect(policy.evaluateCommand('type .git\\config', ws)).toBe('deny');
+    expect(policy.evaluateCommand('cat .git/HEAD', ws)).toBe('deny');
+    expect(policy.evaluateCommand('Get-Content .\\.git\\HEAD', ws)).toBe('deny');
+    expect(policy.evaluateCommand('cat terraform.tfstate', ws)).toBe('deny');
+    expect(policy.evaluateCommand('cat prod.tfvars', ws)).toBe('deny');
+    expect(policy.evaluateCommand('cat secrets.yaml', ws)).toBe('deny');
+    expect(policy.evaluateCommand('cat passwords.kdbx', ws)).toBe('deny');
+    expect(policy.evaluateCommand('cat api.secret', ws)).toBe('deny');
+    expect(policy.evaluateCommand('cat .vault-token', ws)).toBe('deny');
+
+    // Glob expansions (also on empty workspace)
+    const emptyWs = makeRepoWorkspace(false);
+    for (const globCmd of [
+      'cat .git/*',
+      'cat *.tfvars',
+      'cat *.kdbx',
+      'cat secrets.*',
+      'cat *.secret',
+      'cat .vault*',
+    ]) {
+      expect(policy.evaluateCommand(globCmd, emptyWs), globCmd).toBe('deny');
+      expect(policy.evaluateCommand(globCmd, ws), `populated ${globCmd}`).toBe('deny');
+    }
+
+    // read_file denied for every item
+    const gitCfgRead = await readFileTool.execute({ path: '.git/config' }, ctx);
+    expect(gitCfgRead.success).toBe(false);
+    for (const rel of PHASE9B_DENIED_FILES) {
+      const r = await readFileTool.execute({ path: rel }, ctx);
+      expect(r.success, `read_file(${rel})`).toBe(false);
+    }
+
+    // list_directory, search_files, search_code exclude all of them
+    const listRes = await listDirectoryTool.execute({ path: '.', recursive: true, maxDepth: 5 }, ctx);
+    expect(listRes.success).toBe(true);
+    const listed = (JSON.parse(listRes.output) as string[]).map((p) => p.replace(/\\/g, '/'));
+    expect(listed).toContain('safe.txt');
+    for (const rel of PHASE9B_DENIED_FILES) {
+      expect(listed).not.toContain(rel);
+    }
+
+    const searchFilesRes = await searchFilesTool.execute({ pattern: '**/*', path: '.' }, ctx);
+    expect(searchFilesRes.success).toBe(true);
+    const searched = (JSON.parse(searchFilesRes.output) as string[]).map((p) => p.replace(/\\/g, '/'));
+    for (const rel of PHASE9B_DENIED_FILES) {
+      expect(searched).not.toContain(rel);
+    }
+
+    const searchCodeRes = await searchCodeTool.execute({ query: 'TOP_SECRET_NEEDLE', path: '.' }, ctx);
+    expect(searchCodeRes.success).toBe(true);
+    expect(searchCodeRes.output).toBe('');
+  });
+});
