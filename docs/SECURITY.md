@@ -39,6 +39,29 @@ Yukt operates locally on a developer's workstation and executes LLM-chosen tool 
 
 ---
 
+## Layers and Limits
+
+> **Operational Warning:** Do **not** run Yukt in directories containing production secrets, live cloud/database credentials, or untrusted third-party repositories unless you have audited the repository configuration (`.git/config`, `.gitattributes`, `.yukt/`, build/hook scripts) first. Yukt's controls provide defense-in-depth layers, **not complete isolation or guaranteed protection**.
+
+1. **Sensitive-File Denylist (Best Effort, Not Complete)**
+   - `SENSITIVE_FILE_POLICY` (`packages/tools/src/filesystem/path-security.ts`) blocks `.git/**`, `.env*`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.jks`, `*.keystore`, `*.tfstate*`, `*.tfvars*`, `*.kdbx`, `*.secret`, `.vault*`, `secrets.*`, `.npmrc`, `.netrc`, `.git-credentials`, `.pypirc`, `.docker/config.json`, `.kube/**`, `gh/hosts.yml`, `credentials.json`, `service-account*.json`, `id_rsa*`/`id_ed25519*`/`id_ecdsa*`/`id_dsa*`, `.aws/**`, `.ssh/**`, `.yukt/**`, and `.gnupg/**` across file tools, glob expansion, and allowlisted shell-command arguments.
+   - **Known gap — Denylist incompleteness:** Filename and path patterns cannot cover every possible secret file (such as custom-named token files, local DB dumps, or application-specific configs), nor do they restrict binaries inside an approved arbitrary shell command without `--sandbox`. Keep production credentials out of agent workspaces.
+
+2. **Content Redaction (`SecretDetector` / `OutputSafetyFilter`)**
+   - `SecretDetector` scans and redacts recognized secret formats across tool outputs, git stdout/stderr, outgoing model request messages, JSONL traces, and SQLite persistence (`SessionPersistence`).
+   - **Known gap:** Redaction matches known provider prefixes and structured `KEY=VALUE` assignments; high-entropy strings or proprietary tokens without recognizable headers may not be matched.
+
+3. **Project Trust Prompt & Approval Policy (`ProjectTrustStore` + `PolicyEngine`)**
+   - Unrecognized or modified `.yukt/config.json` files are ignored (MCP servers, project `baseUrl`, and credential overrides disabled) until approved interactively or via `--trust` (headless runs fail closed without `--trust`).
+   - Mutating tools, code-execution-capable writes (`package.json`, `.husky/**`, `.github/workflows/**`, `.vscode/**`, `Makefile`, `*.sh`, `*.ps1`, `*.bat`), MCP tools, git commands in untrusted directories, and any non-allowlisted or syntactically ambiguous shell commands default to **`ask`** (never auto-allowed). Both `ToolGateway` and `yukt policy check` share `PolicyEngine.evaluateToolPolicy`.
+
+4. **Hardened Git Execution & Known Git Gaps**
+   - Direct `.git/**` reads via file tools or `cat`/`type`/`Get-Content` are denied; git invocations force `-c core.fsmonitor=false -c core.hooksPath=<empty> -c diff.external= -c core.pager=cat`, `--no-ext-diff --no-textconv`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, and sensitive `:(exclude)` pathspecs on `diff`/`log`/`show`.
+   - **Known gap — Git history leaks:** Secrets previously committed under custom filenames (outside the sensitive pattern list) or surfaced via approved arbitrary commands can exist inside git objects/history; pathspec exclusions and `SecretDetector` reduce exposure on common patterns but cannot sanitize unrecognized secrets already stored in git history.
+   - **Known gap — Git filter / diff / merge drivers:** Git does not support a generic `-c filter.*=` wildcard disable flag. Yukt mitigates repo-local `.git/config` drivers (`filter.<name>.clean`/`smudge`/`process`, `diff.<name>.command`/`textconv`, `merge.<name>.driver`, plus `core.fsmonitor`, `diff.external`, `core.hooksPath`, `include.path`) by inspecting `.git/config` without spawning git (`detectUnsafeGitRepoConfig`), disabling auto-approval (`ask`) whenever any are present, and injecting explicit `-c <driver>=` empty overrides for local section names. However, drivers pulled via `[include]` / `[includeIf]` or user-global git configuration outside `.git/config` remain a risk in approved multi-command shells or untrusted repositories.
+
+---
+
 ## Credential Storage Tradeoffs
 
 Yukt supports two ways to authenticate against LLM providers:
