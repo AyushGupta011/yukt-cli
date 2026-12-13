@@ -170,6 +170,43 @@ describe('BudgetEnforcer', () => {
     expect(costStop.exceeded).toBe(true);
     expect(costStop.limitName).toBe('maxCostUsd');
   });
+
+  it('tracks active wall time with an injected clock and ignores idle/paused gaps', () => {
+    let now = 1_000_000;
+    const enforcer = new BudgetEnforcer({ maxTimeMs: 5_000 }, () => now);
+    enforcer.enableActiveTimeTracking();
+
+    // 30-minute idle gap before active work starts -> 0ms consumed
+    now += 30 * 60 * 1000;
+    expect(enforcer.getActiveTimeMs()).toBe(0);
+    expect(enforcer.checkBeforeIteration().exceeded).toBe(false);
+
+    // Active work for 2000ms, with a 10-minute approval pause in the middle -> 2000ms active
+    enforcer.beginActiveTime();
+    now += 1_200;
+    enforcer.pauseActiveTime();
+    now += 10 * 60 * 1000;
+    enforcer.resumeActiveTime();
+    now += 800;
+    enforcer.endActiveTime();
+
+    expect(enforcer.getActiveTimeMs()).toBe(2_000);
+    expect(enforcer.checkSessionCaps().exceeded).toBe(false);
+
+    // Another 30-minute idle gap after resetRun() -> still 2000ms active
+    enforcer.resetRun();
+    now += 30 * 60 * 1000;
+    expect(enforcer.getActiveTimeMs()).toBe(2_000);
+
+    // Active work pushes past 5000ms -> time limit exceeded
+    enforcer.beginActiveTime();
+    now += 3_500;
+    enforcer.endActiveTime();
+    expect(enforcer.getActiveTimeMs()).toBe(5_500);
+    const cap = enforcer.checkSessionCaps();
+    expect(cap.exceeded).toBe(true);
+    expect(cap.limitName).toBe('maxTimeMs');
+  });
 });
 
 describe('SafetyLayer', () => {

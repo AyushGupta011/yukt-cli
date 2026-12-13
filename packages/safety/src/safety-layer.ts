@@ -110,6 +110,30 @@ export class SafetyLayer {
     return this.budgetEnforcer.getLimits();
   }
 
+  enableActiveTimeTracking(): void {
+    this.budgetEnforcer.enableActiveTimeTracking();
+  }
+
+  beginActiveTime(): void {
+    this.budgetEnforcer.beginActiveTime();
+  }
+
+  endActiveTime(): void {
+    this.budgetEnforcer.endActiveTime();
+  }
+
+  pauseActiveTime(): void {
+    this.budgetEnforcer.pauseActiveTime();
+  }
+
+  resumeActiveTime(): void {
+    this.budgetEnforcer.resumeActiveTime();
+  }
+
+  getActiveTimeMs(): number {
+    return this.budgetEnforcer.getActiveTimeMs();
+  }
+
   recordAgentIteration(): void {
     this.budgetEnforcer.recordAgentIteration();
   }

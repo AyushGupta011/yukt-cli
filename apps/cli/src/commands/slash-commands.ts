@@ -95,7 +95,7 @@ export const COMMANDS: Record<string, SlashCommand> = {
       const limits = context.safetyLayer.getBudgetLimits();
       const usage = context.safetyLayer.getBudgetUsage();
       const totalTokens = usage.tokens.promptTokens + usage.tokens.completionTokens;
-      const elapsedSec = Math.round((Date.now() - usage.startTime) / 1000);
+      const elapsedSec = Math.round(context.safetyLayer.getActiveTimeMs() / 1000);
       const timeLimitSec =
         limits.maxTimeMs !== undefined ? `${Math.round(limits.maxTimeMs / 1000)}s` : 'unlimited';
       return [

@@ -20,19 +20,87 @@ export interface BudgetCheckResult {
 }
 
 export class BudgetEnforcer {
-  private usage = {
-    toolCalls: 0,
-    agentIterations: 0,
-    startTime: Date.now(),
-    filesChanged: new Set<string>(),
-    networkRequests: 0,
-    tokens: { promptTokens: 0, completionTokens: 0 } as TokenUsage,
-    costUsd: 0,
+  private usage: {
+    toolCalls: number;
+    agentIterations: number;
+    startTime: number;
+    activeTimeMs: number;
+    filesChanged: Set<string>;
+    networkRequests: number;
+    tokens: TokenUsage;
+    costUsd: number;
   };
   private limits: LimitsConfig;
+  private activeTracking = false;
+  private activeDepth = 0;
+  private pauseDepth = 0;
+  private runningSpanStart: number | null = null;
 
-  constructor(limits: LimitsConfig) {
+  constructor(
+    limits: LimitsConfig,
+    private readonly now: () => number = () => Date.now(),
+  ) {
     this.limits = { ...limits };
+    this.usage = {
+      toolCalls: 0,
+      agentIterations: 0,
+      startTime: this.now(),
+      activeTimeMs: 0,
+      filesChanged: new Set<string>(),
+      networkRequests: 0,
+      tokens: { promptTokens: 0, completionTokens: 0 },
+      costUsd: 0,
+    };
+  }
+
+  private flushActiveSpan(): void {
+    if (this.runningSpanStart !== null) {
+      this.usage.activeTimeMs += Math.max(0, this.now() - this.runningSpanStart);
+      this.runningSpanStart = null;
+    }
+  }
+
+  private syncTimerState(): void {
+    const shouldRun = this.activeDepth > 0 && this.pauseDepth === 0;
+    if (shouldRun && this.runningSpanStart === null) {
+      this.runningSpanStart = this.now();
+    } else if (!shouldRun && this.runningSpanStart !== null) {
+      this.flushActiveSpan();
+    }
+  }
+
+  enableActiveTimeTracking(): void {
+    this.activeTracking = true;
+  }
+
+  beginActiveTime(): void {
+    this.activeTracking = true;
+    this.activeDepth += 1;
+    this.syncTimerState();
+  }
+
+  endActiveTime(): void {
+    this.activeDepth = Math.max(0, this.activeDepth - 1);
+    this.syncTimerState();
+  }
+
+  pauseActiveTime(): void {
+    this.pauseDepth += 1;
+    this.syncTimerState();
+  }
+
+  resumeActiveTime(): void {
+    this.pauseDepth = Math.max(0, this.pauseDepth - 1);
+    this.syncTimerState();
+  }
+
+  getActiveTimeMs(): number {
+    if (!this.activeTracking) {
+      return Math.max(0, this.now() - this.usage.startTime);
+    }
+    const pending =
+      this.runningSpanStart !== null ? Math.max(0, this.now() - this.runningSpanStart) : 0;
+    return this.usage.activeTimeMs + pending;
   }
 
   recordToolCall(): void { this.usage.toolCalls++; }
@@ -75,7 +143,7 @@ export class BudgetEnforcer {
 
   /** Checks session-level resource caps (wall time, cumulative tokens, cumulative USD cost). */
   checkSessionCaps(): BudgetCheckResult {
-    const elapsed = Date.now() - this.usage.startTime;
+    const elapsed = this.getActiveTimeMs();
     if (this.limits.maxTimeMs !== undefined && elapsed > this.limits.maxTimeMs) {
       return {
         exceeded: true,
@@ -149,6 +217,9 @@ export class BudgetEnforcer {
   }
 
   getUsage(): typeof this.usage {
-    return this.usage;
+    return {
+      ...this.usage,
+      activeTimeMs: this.getActiveTimeMs(),
+    };
   }
 }

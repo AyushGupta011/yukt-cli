@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { ToolGateway } from '@yukt/tools';
+import { PermissionManager, ToolGateway } from '@yukt/tools';
 import { calculateModelCost } from '@yukt/config';
 import {
   ToolDefinition,
@@ -29,6 +29,34 @@ const PARALLEL_SAFE_TOOLS = new Set([
   'search_files',
   'search_code',
 ]);
+
+function wrapPermissionsForActiveTimer(
+  permissions: PermissionManager,
+  safety: AgentContext['safety'],
+): PermissionManager {
+  return {
+    check: async (tool, input, opts) => {
+      safety.pauseActiveTime();
+      try {
+        return await permissions.check(tool, input, opts);
+      } finally {
+        safety.resumeActiveTime();
+      }
+    },
+    requestPermission: async (tool, input, description) => {
+      safety.pauseActiveTime();
+      try {
+        return await permissions.requestPermission(tool, input, description);
+      } finally {
+        safety.resumeActiveTime();
+      }
+    },
+    grantForSession: (toolName) => permissions.grantForSession(toolName),
+    isGrantedForSession: (toolName) => permissions.isGrantedForSession(toolName),
+    setInjectionTainted: (tainted) => permissions.setInjectionTainted?.(tainted),
+    isInjectionTainted: () => permissions.isInjectionTainted?.() ?? false,
+  };
+}
 
 function limitNameToReason(limitName: string): BudgetExceededReason {
   switch (limitName) {
@@ -246,6 +274,7 @@ export class AgentRuntime {
 
   async runAgent(agent: Agent, context: AgentContext): Promise<AgentResult> {
     const startTime = Date.now();
+    context.safety.enableActiveTimeTracking();
     const runId = context.agentRunId || randomUUID();
     this.eventBus.emit({
       type: 'agent.started',
@@ -520,54 +549,59 @@ export class AgentRuntime {
 
         const callStartTime = Date.now();
         let response: GenerateResponse;
-        if (context.modelRouter) {
-          const initialProviderId = context.provider.id;
-          const initialModelId = context.model.id;
-          const fallbackResult = await context.modelRouter.executeWithFallback(
-            {
-              taskComplexity: 'moderate',
-              requiresTools: true,
-              requiresStreaming: context.model.supportsStreaming,
-              requiresVision: false,
-              preferredProvider: initialProviderId,
-              preferredModel: initialModelId,
-              fallbackModels: context.fallbackModels,
-              fallbackProviders: context.fallbackProviders,
-              freeMode: false,
-            },
-            ({ provider, model }) =>
-              runSingleProvider(provider, model.id, model.supportsStreaming),
-          );
+        context.safety.beginActiveTime();
+        try {
+          if (context.modelRouter) {
+            const initialProviderId = context.provider.id;
+            const initialModelId = context.model.id;
+            const fallbackResult = await context.modelRouter.executeWithFallback(
+              {
+                taskComplexity: 'moderate',
+                requiresTools: true,
+                requiresStreaming: context.model.supportsStreaming,
+                requiresVision: false,
+                preferredProvider: initialProviderId,
+                preferredModel: initialModelId,
+                fallbackModels: context.fallbackModels,
+                fallbackProviders: context.fallbackProviders,
+                freeMode: false,
+              },
+              ({ provider, model }) =>
+                runSingleProvider(provider, model.id, model.supportsStreaming),
+            );
 
-          for (const attempt of fallbackResult.fallbacks) {
-            this.eventBus.emit({
-              type: 'model.request.failed',
-              sessionId: context.sessionId,
-              provider: attempt.provider,
-              model: attempt.model,
-              error: attempt.reason,
-              timestamp: new Date(),
-            });
-            this.eventBus.emit({
-              type: 'model.fallback',
-              sessionId: context.sessionId,
-              fromProvider: attempt.provider,
-              fromModel: attempt.model,
-              toProvider: fallbackResult.provider.id,
-              toModel: fallbackResult.model.id,
-              reason: attempt.reason,
-              timestamp: new Date(),
-            });
+            for (const attempt of fallbackResult.fallbacks) {
+              this.eventBus.emit({
+                type: 'model.request.failed',
+                sessionId: context.sessionId,
+                provider: attempt.provider,
+                model: attempt.model,
+                error: attempt.reason,
+                timestamp: new Date(),
+              });
+              this.eventBus.emit({
+                type: 'model.fallback',
+                sessionId: context.sessionId,
+                fromProvider: attempt.provider,
+                fromModel: attempt.model,
+                toProvider: fallbackResult.provider.id,
+                toModel: fallbackResult.model.id,
+                reason: attempt.reason,
+                timestamp: new Date(),
+              });
+            }
+            context.provider = fallbackResult.provider;
+            context.model = fallbackResult.model;
+            response = fallbackResult.value;
+          } else {
+            response = await runSingleProvider(
+              context.provider,
+              context.model.id,
+              context.model.supportsStreaming,
+            );
           }
-          context.provider = fallbackResult.provider;
-          context.model = fallbackResult.model;
-          response = fallbackResult.value;
-        } else {
-          response = await runSingleProvider(
-            context.provider,
-            context.model.id,
-            context.model.supportsStreaming,
-          );
+        } finally {
+          context.safety.endActiveTime();
         }
         const latencyMs = Math.max(0, Date.now() - callStartTime);
 
@@ -1046,47 +1080,55 @@ export class AgentRuntime {
         timestamp: new Date(),
       });
 
-      const result = await this.toolGateway.execute(toolName, toolArgs, {
-        sessionId: context.sessionId,
-        workspaceDir: context.workspace,
-        signal: context.signal,
-        permissions: context.permissions,
-        logger: context.logger,
-        sandbox: context.sandbox,
-        sandboxImage: context.sandboxImage,
-        todos: (context.todos ??= []),
-        injectionTainted: context.injectionTainted,
-        onTodoUpdate: (todos) => {
-          context.todos = todos;
-          this.eventBus.emit({
-            type: 'todo.updated',
+      const timedPermissions = wrapPermissionsForActiveTimer(context.permissions, context.safety);
+      context.safety.beginActiveTime();
+      const result = await (async () => {
+        try {
+          return await this.toolGateway.execute(toolName, toolArgs, {
             sessionId: context.sessionId,
-            todos,
-            timestamp: new Date(),
+            workspaceDir: context.workspace,
+            signal: context.signal,
+            permissions: timedPermissions,
+            logger: context.logger,
+            sandbox: context.sandbox,
+            sandboxImage: context.sandboxImage,
+            todos: (context.todos ??= []),
+            injectionTainted: context.injectionTainted,
+            onTodoUpdate: (todos) => {
+              context.todos = todos;
+              this.eventBus.emit({
+                type: 'todo.updated',
+                sessionId: context.sessionId,
+                todos,
+                timestamp: new Date(),
+              });
+            },
+            onInjectionDetected: (info) => {
+              context.injectionTainted = true;
+              this.eventBus.emit({
+                type: 'security.injection_detected',
+                sessionId: context.sessionId,
+                toolName: info.toolName,
+                source: info.source,
+                patterns: info.patterns,
+                timestamp: new Date(),
+              });
+            },
+            onPolicyDecision: (info) => {
+              this.eventBus.emit({
+                type: 'policy.decision',
+                sessionId: context.sessionId,
+                toolName: info.toolName,
+                decision: info.decision,
+                reason: info.reason,
+                timestamp: new Date(),
+              });
+            },
           });
-        },
-        onInjectionDetected: (info) => {
-          context.injectionTainted = true;
-          this.eventBus.emit({
-            type: 'security.injection_detected',
-            sessionId: context.sessionId,
-            toolName: info.toolName,
-            source: info.source,
-            patterns: info.patterns,
-            timestamp: new Date(),
-          });
-        },
-        onPolicyDecision: (info) => {
-          this.eventBus.emit({
-            type: 'policy.decision',
-            sessionId: context.sessionId,
-            toolName: info.toolName,
-            decision: info.decision,
-            reason: info.reason,
-            timestamp: new Date(),
-          });
-        },
-      });
+        } finally {
+          context.safety.endActiveTime();
+        }
+      })();
       if (result.metadata?.injectionDetected || context.permissions.isInjectionTainted?.()) {
         context.injectionTainted = true;
       }
