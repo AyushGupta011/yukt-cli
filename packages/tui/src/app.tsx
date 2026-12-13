@@ -5,6 +5,7 @@ import { AgentStatus } from './components/AgentPipeline.js';
 import { MessageList, Message } from './components/MessageList.js';
 import { StreamingOutput } from './components/StreamingOutput.js';
 import { ToolStatus, ToolExecution } from './components/ToolStatus.js';
+import { SpinnerProvider } from './components/PulseSpinner.js';
 import { TodoList } from './components/TodoList.js';
 import { PermissionPrompt } from './components/PermissionPrompt.js';
 import { ContinuePrompt } from './components/ContinuePrompt.js';
@@ -465,150 +466,152 @@ export const App: React.FC<AppProps> = ({
         useStatic
       />
 
-      <Box flexDirection="column">
-        {state.error && (
-          <ErrorDisplay
-            error={state.error}
-            onDismiss={() => controller.clearError()}
-          />
-        )}
+      <SpinnerProvider active={state.isProcessing}>
+        <Box flexDirection="column">
+          {state.error && (
+            <ErrorDisplay
+              error={state.error}
+              onDismiss={() => controller.clearError()}
+            />
+          )}
 
-        <StreamingOutput content={state.streamingContent} isStreaming={state.isStreaming} />
+          <StreamingOutput content={state.streamingContent} isStreaming={state.isStreaming} />
 
-        <ToolStatus tools={state.tools} />
+          <ToolStatus tools={state.tools} />
 
-            <TodoList todos={state.todos} />
+          <TodoList todos={state.todos} />
 
-            {state.permissionRequest && (
-              <PermissionPrompt
-                command={state.permissionRequest.command}
-                toolName={state.permissionRequest.toolName}
-                onAllowOnce={() => handlePermissionResponse('allow')}
-                onAllowSession={() => handlePermissionResponse('allow_session')}
-                onDeny={() => handlePermissionResponse('deny')}
+          {state.permissionRequest && (
+            <PermissionPrompt
+              command={state.permissionRequest.command}
+              toolName={state.permissionRequest.toolName}
+              onAllowOnce={() => handlePermissionResponse('allow')}
+              onAllowSession={() => handlePermissionResponse('allow_session')}
+              onDeny={() => handlePermissionResponse('deny')}
+            />
+          )}
+
+          {state.continueRequest && (
+            <ContinuePrompt
+              used={state.continueRequest.used}
+              limit={state.continueRequest.limit}
+              defaultExtension={state.continueRequest.defaultExtension}
+              filesChanged={state.continueRequest.filesChanged}
+              todos={state.continueRequest.todos}
+              lastAction={state.continueRequest.lastAction}
+              onRespond={(shouldContinue) => {
+                controller.clearContinueRequest();
+                onContinueResponse?.(shouldContinue);
+              }}
+            />
+          )}
+        </Box>
+
+        {dialogState ? (
+          <Box flexDirection="row" justifyContent="center" marginY={2}>
+            {dialogState.type === 'agents' && (
+              <SelectDialog
+                title="Select agent"
+                options={AGENTS.map((a) => ({ label: a, value: a }))}
+                onSelect={(val) => {
+                  const idx = AGENTS.indexOf(val);
+                  if (idx >= 0) {
+                    setSelectedAgentIndex(idx);
+                  }
+                  setDialogState(null);
+                }}
+                onCancel={() => setDialogState(null)}
               />
             )}
-
-            {state.continueRequest && (
-              <ContinuePrompt
-                used={state.continueRequest.used}
-                limit={state.continueRequest.limit}
-                defaultExtension={state.continueRequest.defaultExtension}
-                filesChanged={state.continueRequest.filesChanged}
-                todos={state.continueRequest.todos}
-                lastAction={state.continueRequest.lastAction}
-                onRespond={(shouldContinue) => {
-                  controller.clearContinueRequest();
-                  onContinueResponse?.(shouldContinue);
+            {dialogState.type === 'models' && (
+              <SelectDialog
+                title="Select model"
+                options={[
+                  ...(models.length > 0 ? models : [{ label: 'Default (no provider connected)', value: 'default' }]),
+                  { label: '➔ Connect another provider (Ctrl+A)', value: '__connect__' }
+                ]}
+                onSelect={(val) => {
+                  if (val === '__connect__') {
+                    setDialogState({ type: 'connect_provider' });
+                  } else if (val === 'default') {
+                    setDialogState({ type: 'connect_provider' });
+                  } else {
+                    setActiveModel(val);
+                    onSelectModel?.(val);
+                    setDialogState(null);
+                  }
                 }}
+                onCancel={() => setDialogState(null)}
+                onConnectProvider={() => setDialogState({ type: 'connect_provider' })}
+              />
+            )}
+            {dialogState.type === 'connect_provider' && (
+              <SelectDialog
+                title="Connect a provider"
+                options={[
+                  { label: 'Groq (API key)', value: 'groq' },
+                  { label: 'Google Gemini (API key)', value: 'gemini' },
+                  { label: 'OpenAI (API key)', value: 'openai' },
+                  { label: 'Anthropic (API key)', value: 'anthropic' },
+                  { label: 'NVIDIA NIM (API key)', value: 'nvidia' },
+                  { label: 'Ollama (Local, no key)', value: 'ollama' },
+                ]}
+                onSelect={(val) => {
+                  if (val === 'ollama') {
+                    setDialogState(null);
+                    onSubmitPrompt('/connect ollama', controller);
+                  } else {
+                    setDialogState({ type: 'input_api_key', provider: val });
+                  }
+                }}
+                onCancel={() => setDialogState(null)}
+              />
+            )}
+            {dialogState.type === 'input_api_key' && dialogState.provider && (
+              <InputDialog
+                title={`Enter API Key for ${dialogState.provider}`}
+                placeholder="Paste your API key or ${ENV_VAR}..."
+                mask="*"
+                onSubmit={(key) => {
+                  setDialogState(null);
+                  if (key.trim()) {
+                    onSubmitPrompt(`/connect ${dialogState.provider} ${key.trim()}`, controller);
+                  }
+                }}
+                onCancel={() => setDialogState(null)}
               />
             )}
           </Box>
-
-          {dialogState ? (
-            <Box flexDirection="row" justifyContent="center" marginY={2}>
-              {dialogState.type === 'agents' && (
-                <SelectDialog
-                  title="Select agent"
-                  options={AGENTS.map((a) => ({ label: a, value: a }))}
-                  onSelect={(val) => {
-                    const idx = AGENTS.indexOf(val);
-                    if (idx >= 0) {
-                      setSelectedAgentIndex(idx);
-                    }
-                    setDialogState(null);
-                  }}
-                  onCancel={() => setDialogState(null)}
-                />
-              )}
-              {dialogState.type === 'models' && (
-                <SelectDialog
-                  title="Select model"
-                  options={[
-                    ...(models.length > 0 ? models : [{ label: 'Default (no provider connected)', value: 'default' }]),
-                    { label: '➔ Connect another provider (Ctrl+A)', value: '__connect__' }
-                  ]}
-                  onSelect={(val) => {
-                    if (val === '__connect__') {
-                      setDialogState({ type: 'connect_provider' });
-                    } else if (val === 'default') {
-                      setDialogState({ type: 'connect_provider' });
-                    } else {
-                      setActiveModel(val);
-                      onSelectModel?.(val);
-                      setDialogState(null);
-                    }
-                  }}
-                  onCancel={() => setDialogState(null)}
-                  onConnectProvider={() => setDialogState({ type: 'connect_provider' })}
-                />
-              )}
-              {dialogState.type === 'connect_provider' && (
-                <SelectDialog
-                  title="Connect a provider"
-                  options={[
-                    { label: 'Groq (API key)', value: 'groq' },
-                    { label: 'Google Gemini (API key)', value: 'gemini' },
-                    { label: 'OpenAI (API key)', value: 'openai' },
-                    { label: 'Anthropic (API key)', value: 'anthropic' },
-                    { label: 'NVIDIA NIM (API key)', value: 'nvidia' },
-                    { label: 'Ollama (Local, no key)', value: 'ollama' },
-                  ]}
-                  onSelect={(val) => {
-                    if (val === 'ollama') {
-                      setDialogState(null);
-                      onSubmitPrompt('/connect ollama', controller);
-                    } else {
-                      setDialogState({ type: 'input_api_key', provider: val });
-                    }
-                  }}
-                  onCancel={() => setDialogState(null)}
-                />
-              )}
-              {dialogState.type === 'input_api_key' && dialogState.provider && (
-                <InputDialog
-                  title={`Enter API Key for ${dialogState.provider}`}
-                  placeholder="Paste your API key or ${ENV_VAR}..."
-                  mask="*"
-                  onSubmit={(key) => {
-                    setDialogState(null);
-                    if (key.trim()) {
-                      onSubmitPrompt(`/connect ${dialogState.provider} ${key.trim()}`, controller);
-                    }
-                  }}
-                  onCancel={() => setDialogState(null)}
-                />
-              )}
-            </Box>
-          ) : !state.permissionRequest && !state.continueRequest ? (
-            <Box marginTop={1} flexShrink={0}>
-              <InputPrompt
-                onSubmit={handleSubmit}
-                isDisabled={state.isProcessing}
-                activeAgent={selectedAgent}
-                activeModel={activeModel}
-                onSwitchAgent={() => setSelectedAgentIndex((i) => (i + 1) % AGENTS.length)}
-              />
-            </Box>
-          ) : null}
-
+        ) : !state.permissionRequest && !state.continueRequest ? (
           <Box marginTop={1} flexShrink={0}>
-            <StatusBar
-              tokenUsage={state.tokenUsage}
-              costUsd={state.costUsd}
-              costUnknown={state.costUnknown}
-              mode={state.mode}
-              contextTokens={state.contextTokens}
-              maxContextTokens={state.maxContextTokens}
-              elapsedTime={elapsedStr}
-              toolCalls={state.toolCallCount}
-              iterationsUsed={state.iterationsUsed}
-              iterationsLimit={state.iterationsLimit}
-              model={activeModel}
-              workspaceName={workspaceName || 'yukt'}
-              isProcessing={state.isProcessing}
+            <InputPrompt
+              onSubmit={handleSubmit}
+              isDisabled={state.isProcessing}
+              activeAgent={selectedAgent}
+              activeModel={activeModel}
+              onSwitchAgent={() => setSelectedAgentIndex((i) => (i + 1) % AGENTS.length)}
             />
           </Box>
+        ) : null}
+
+        <Box marginTop={1} flexShrink={0}>
+          <StatusBar
+            tokenUsage={state.tokenUsage}
+            costUsd={state.costUsd}
+            costUnknown={state.costUnknown}
+            mode={state.mode}
+            contextTokens={state.contextTokens}
+            maxContextTokens={state.maxContextTokens}
+            elapsedTime={elapsedStr}
+            toolCalls={state.toolCallCount}
+            iterationsUsed={state.iterationsUsed}
+            iterationsLimit={state.iterationsLimit}
+            model={activeModel}
+            workspaceName={workspaceName || 'yukt'}
+            isProcessing={state.isProcessing}
+          />
+        </Box>
+      </SpinnerProvider>
     </Box>
   );
 };

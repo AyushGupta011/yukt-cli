@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Text } from 'ink';
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
@@ -26,7 +26,7 @@ function stopTickerIfIdle(): void {
   }
 }
 
-export function useSpinnerTick(active = true): number {
+function useStandaloneSpinnerTick(active: boolean): number {
   const [tick, setTick] = useState<number>(sharedTick);
 
   useEffect(() => {
@@ -41,6 +41,21 @@ export function useSpinnerTick(active = true): number {
   }, [active]);
 
   return tick;
+}
+
+const SpinnerContext = createContext<number | null>(null);
+
+export const SpinnerProvider: React.FC<{ active: boolean; children: React.ReactNode }> = React.memo(
+  ({ active, children }) => {
+    const tick = useStandaloneSpinnerTick(active);
+    return <SpinnerContext.Provider value={tick}>{children}</SpinnerContext.Provider>;
+  },
+);
+
+export function useSpinnerTick(active = true): number {
+  const contextTick = useContext(SpinnerContext);
+  const localTick = useStandaloneSpinnerTick(active && contextTick === null);
+  return contextTick ?? localTick;
 }
 
 export const PulseSpinner: React.FC = React.memo(() => {

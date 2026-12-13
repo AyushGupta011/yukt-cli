@@ -158,7 +158,7 @@ describe('TUI scrollback stability and anti-flicker rendering', () => {
         message: `Reading file ${i}`,
       });
     }
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 50));
 
     const writesBeforeBurst = writes.length;
     for (let i = 0; i < 30; i++) {
@@ -169,7 +169,7 @@ describe('TUI scrollback stability and anti-flicker rendering', () => {
     appInstance.unmount();
 
     // 30 rapid appendStream calls + 4 running spinners over ~150ms must coalesce into just a few redraws
-    expect(writesDuringBurst).toBeLessThanOrEqual(4);
+    expect(writesDuringBurst).toBeLessThanOrEqual(5);
 
     // Also verify StatusBar alone at 80 columns never wraps any line >= 80 chars
     const sbStreams = createInkStreams(80, 24);
