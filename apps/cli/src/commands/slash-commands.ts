@@ -148,6 +148,14 @@ export const COMMANDS: Record<string, SlashCommand> = {
     }
   },
 
+  '/resume': {
+    description: 'Resume the latest or specified session (e.g. /resume [sessionId])',
+    handler: async (args, context) => {
+      const res = context.resumeSession(args.trim() || undefined);
+      return res.message;
+    }
+  },
+
   '/plan': {
     description: 'Show the current task plan',
     handler: async (_args, _context) => {

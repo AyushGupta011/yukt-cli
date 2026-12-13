@@ -10,14 +10,18 @@ import {
 } from '@yukt/models';
 import { compactMessages, CompactResult, countMessagesTokens, countTokens } from '@yukt/context';
 import {
+  AgentResult,
   BudgetExceededDetails,
   BudgetExceededError,
   BudgetExceededReason,
   CancellationError,
+  DEFAULT_ITERATION_EXTENSION,
   Message,
-  AgentResult,
+  TodoItem,
   ToolCall,
 } from '@yukt/shared';
+import { AgentContext, Agent, EventBus, IterationLimitPromptInfo } from './types.js';
+import { zodSchemaToJsonSchema } from './schema-utils.js';
 
 function limitNameToReason(limitName: string): BudgetExceededReason {
   switch (limitName) {
@@ -35,8 +39,47 @@ function limitNameToReason(limitName: string): BudgetExceededReason {
       return 'budget';
   }
 }
-import { AgentContext, Agent, EventBus } from './types.js';
-import { zodSchemaToJsonSchema } from './schema-utils.js';
+
+function summarizeToolCallsAction(toolCalls: ToolCall[]): string {
+  const parts = toolCalls.slice(0, 3).map((tc) => {
+    const args = (tc.arguments ?? {}) as Record<string, unknown>;
+    const target =
+      (typeof args.path === 'string' && args.path) ||
+      (typeof args.command === 'string' && args.command.slice(0, 40)) ||
+      (typeof args.pattern === 'string' && args.pattern) ||
+      (typeof args.action === 'string' && args.action) ||
+      '';
+    return target ? `${tc.name}(${target})` : tc.name;
+  });
+  const suffix = toolCalls.length > 3 ? ` (+${toolCalls.length - 3} more)` : '';
+  return `${parts.join(', ')}${suffix}`;
+}
+
+function formatProgressSummary(params: {
+  used: number;
+  limit: number;
+  filesChanged: string[];
+  todos: TodoItem[];
+  lastAction: string;
+}): string {
+  const filesLine =
+    params.filesChanged.length > 0
+      ? `Files changed (${params.filesChanged.length}): ${params.filesChanged.join(', ')}`
+      : 'Files changed: none';
+  const doneCount = params.todos.filter((t) => t.status === 'completed').length;
+  const todoLine =
+    params.todos.length > 0
+      ? `Todos (${doneCount}/${params.todos.length} completed): ${params.todos
+          .map((t) => `[${t.status}] ${t.content}`)
+          .join('; ')}`
+      : 'Todos: none';
+  return [
+    `Iteration limit reached (${params.used}/${params.limit} iterations). Progress so far:`,
+    `- ${filesLine}`,
+    `- ${todoLine}`,
+    `- Last action: ${params.lastAction}`,
+  ].join('\n');
+}
 
 function getPendingTailToolCalls(messages: Message[]): ToolCall[] {
   let lastAssistantIdx = -1;
@@ -227,6 +270,7 @@ export class AgentRuntime {
     let hasUnknownCost = false;
     let toolCallsCount = 0;
     let steps = 0;
+    let lastAction = 'Starting task';
     let lastReportedUsage: { tokens: number; messageCount: number } | undefined;
 
     const toolDefs = this.buildToolDefinitions();
@@ -236,6 +280,7 @@ export class AgentRuntime {
       const pendingTail = getPendingTailToolCalls(context.messages);
       if (pendingTail.length > 0) {
         toolCallsCount += pendingTail.length;
+        lastAction = context.safety.validateOutput(summarizeToolCallsAction(pendingTail));
         const resumedToolResults = await this.executeToolCalls(pendingTail, context, runId);
         context.messages.push(...resumedToolResults);
         this.checkpointSession(context);
@@ -252,6 +297,124 @@ export class AgentRuntime {
         // Enforce iteration & session caps BEFORE starting the iteration (prevents N+1 overshoot)
         const budgetOk = context.safety.checkBeforeIteration();
         if (!budgetOk.allowed) {
+          if (budgetOk.limitName === 'maxAgentIterations' && context.onIterationLimitReached) {
+            const used = budgetOk.actual ?? steps;
+            const limit = budgetOk.limit ?? context.limits.maxAgentIterations ?? 0;
+            const filesChanged = [...context.taskState.filesChanged];
+            const todos = [...(context.todos ?? [])];
+            const summaryText = formatProgressSummary({
+              used,
+              limit,
+              filesChanged,
+              todos,
+              lastAction,
+            });
+            const promptInfo: IterationLimitPromptInfo = {
+              used,
+              limit,
+              defaultExtension: DEFAULT_ITERATION_EXTENSION,
+              filesChanged,
+              todos,
+              lastAction,
+              summaryText,
+            };
+            const decision = await context.onIterationLimitReached(promptInfo);
+            const shouldContinue =
+              typeof decision === 'boolean' ? decision : Boolean(decision?.continue);
+
+            if (shouldContinue) {
+              // Cost and wall-time caps stay session-level and are NEVER extended by continuation
+              const capsAfterPrompt = context.safety.checkSessionCaps();
+              if (!capsAfterPrompt.allowed) {
+                this.eventBus.emit({
+                  type: 'budget.event',
+                  sessionId: context.sessionId,
+                  limitName: capsAfterPrompt.limitName,
+                  exceeded: true,
+                  message: capsAfterPrompt.reason || 'Budget exceeded',
+                  costUsd: totalCostUsd,
+                  tokensUsed: totalInputTokens + totalOutputTokens,
+                  timestamp: new Date(),
+                });
+                throw new BudgetExceededError(
+                  capsAfterPrompt.reason || 'Budget exceeded',
+                  capsAfterPrompt.limitName || 'budget',
+                  capsAfterPrompt.limit ?? 0,
+                  capsAfterPrompt.actual ?? 0,
+                );
+              }
+              const extra =
+                typeof decision === 'object' &&
+                decision.additionalIterations !== undefined &&
+                decision.additionalIterations > 0
+                  ? Math.floor(decision.additionalIterations)
+                  : DEFAULT_ITERATION_EXTENSION;
+              const newLimit = context.safety.extendAgentIterations(extra);
+              context.limits = { ...context.limits, maxAgentIterations: newLimit };
+              this.eventBus.emit({
+                type: 'budget.event',
+                sessionId: context.sessionId,
+                limitName: 'maxAgentIterations',
+                exceeded: false,
+                message: `Extended iteration budget by +${extra} (limit ${newLimit}).`,
+                iterationsUsed: used,
+                iterationsLimit: newLimit,
+                toolCallsUsed: toolCallsCount,
+                toolCallsLimit: context.safety.getBudgetLimits().maxToolCalls,
+                timestamp: new Date(),
+              });
+              continue;
+            }
+
+            // User declined continuation: checkpoint cleanly and pause without hard error
+            this.checkpointSession(context);
+            const costKnown =
+              !hasUnknownCost && (hasKnownCost || totalInputTokens + totalOutputTokens === 0);
+            const finalCostUsd = hasKnownCost ? totalCostUsd : costKnown ? 0 : null;
+            const durationMs = Date.now() - startTime;
+            const pauseMessage = `${summaryText}\n\nPaused cleanly at ${used}/${limit} iterations. Type "continue" or run \`yukt --resume ${context.sessionId}\` to continue.`;
+            const pausedResult: AgentResult = {
+              agentId: agent.id,
+              status: 'completed',
+              pausedOnIterationLimit: true,
+              output: pauseMessage,
+              filesChanged,
+              toolCalls: toolCallsCount,
+              steps,
+              tokensUsed: {
+                inputTokens: totalInputTokens,
+                outputTokens: totalOutputTokens,
+                totalTokens: totalInputTokens + totalOutputTokens,
+              },
+              costUsd: finalCostUsd,
+              costKnown,
+              durationMs,
+            };
+
+            context.persistence?.finishRun({
+              runId,
+              sessionId: context.sessionId,
+              status: 'paused',
+              output: pauseMessage,
+              tokensInput: totalInputTokens,
+              tokensOutput: totalOutputTokens,
+              steps,
+              costUsd: finalCostUsd,
+              durationMs,
+              sessionStatus: 'paused',
+            });
+
+            this.eventBus.emit({
+              type: 'agent.completed',
+              sessionId: context.sessionId,
+              agentId: agent.id,
+              result: pausedResult,
+              timestamp: new Date(),
+            });
+
+            return pausedResult;
+          }
+
           this.eventBus.emit({
             type: 'budget.event',
             sessionId: context.sessionId,
@@ -513,6 +676,7 @@ export class AgentRuntime {
 
         if (response.toolCalls && response.toolCalls.length > 0) {
           toolCallsCount += response.toolCalls.length;
+          lastAction = context.safety.validateOutput(summarizeToolCallsAction(response.toolCalls));
           const toolResults = await this.executeToolCalls(response.toolCalls, context, runId);
           context.messages.push(...toolResults);
           this.checkpointSession(context);

@@ -153,6 +153,8 @@ export interface AppContext {
   traceLogger: SessionTraceLogger;
   compactContext: () => Promise<CompactResult>;
   clearContext: () => void;
+  hasConversationHistory: () => boolean;
+  resumeSession: (targetSessionId?: string) => { resumed: boolean; sessionId?: string; message: string };
   connectProvider: (
     providerId: string,
     apiKey?: string,
@@ -481,12 +483,12 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     sessionId = randomUUID();
   }
 
-  const traceLogger = new SessionTraceLogger(sessionId, options.configDir);
+  let traceLogger = new SessionTraceLogger(sessionId, options.configDir);
   eventBus.onAny((event) => {
     traceLogger.handleEvent(event);
   });
 
-  const snapshotManager = new WorkspaceSnapshotManager(sessionId, directory, {
+  let snapshotManager = new WorkspaceSnapshotManager(sessionId, directory, {
     configDir: options.configDir,
     checkpointRepo: persistence?.checkpoints,
     onWarn: (warning) => logger.warn({ sessionId }, warning),
@@ -756,6 +758,88 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     return agentContext;
   };
 
+  const hasConversationHistory = (): boolean => conversationMessages.length > 0;
+
+  let appContextRef: AppContext | undefined;
+
+  const resumeSession = (
+    targetSessionId?: string,
+  ): { resumed: boolean; sessionId?: string; message: string } => {
+    if (!persistence) {
+      return { resumed: false, message: 'Cannot resume session: SQLite session storage is unavailable.' };
+    }
+    const targetSession = targetSessionId
+      ? persistence.sessions.findById(targetSessionId)
+      : persistence.findLatestSession();
+    if (!targetSession) {
+      return {
+        resumed: false,
+        message: targetSessionId
+          ? `Session not found: ${targetSessionId}`
+          : 'No previous sessions found to resume.',
+      };
+    }
+
+    const restored = persistence.loadSession(targetSession.id);
+    if (!restored) {
+      return { resumed: false, message: `Failed to load session: ${targetSession.id}` };
+    }
+
+    sessionId = targetSession.id;
+    resumed = true;
+    conversationMessages.splice(0, conversationMessages.length, ...restored.messages);
+    sessionTodos.splice(0, sessionTodos.length, ...(restored.todos ?? []));
+    sessionContextBuilder.clear();
+    if (restored.summary) {
+      sessionContextBuilder.setSummary(restored.summary);
+    }
+    completedToolCalls.clear();
+    for (const [k, v] of restored.completedToolCalls.entries()) {
+      completedToolCalls.set(k, v);
+    }
+
+    traceLogger = new SessionTraceLogger(sessionId, options.configDir);
+    snapshotManager = new WorkspaceSnapshotManager(sessionId, directory, {
+      configDir: options.configDir,
+      checkpointRepo: persistence.checkpoints,
+      onWarn: (warning) => logger.warn({ sessionId }, warning),
+    });
+    snapshotManager.hydrateFromRecords(restored.checkpoints, restored.initialSnapshotRef);
+
+    if (appContextRef) {
+      appContextRef.sessionId = sessionId;
+      appContextRef.resumed = true;
+      appContextRef.initialMessages = [...conversationMessages];
+      appContextRef.initialTodos = [...sessionTodos];
+      appContextRef.tracePath = traceLogger.getTracePath();
+      appContextRef.snapshotManager = snapshotManager;
+      appContextRef.traceLogger = traceLogger;
+    }
+
+    eventBus.emit({
+      type: 'todo.updated',
+      sessionId,
+      todos: [...sessionTodos],
+      timestamp: new Date(),
+    });
+    eventBus.emit({
+      type: 'context.updated',
+      sessionId,
+      systemTokens: sessionContextBuilder.getTokenCount(),
+      historyTokens: 0,
+      totalTokens: sessionContextBuilder.getTokenCount(),
+      maxTokens: projectConfig.context.maxTokens,
+      compacted: false,
+      timestamp: new Date(),
+    });
+
+    return {
+      resumed: true,
+      sessionId,
+      message: `Resumed session ${sessionId} (${conversationMessages.length} messages, ${sessionTodos.length} todos).`,
+    };
+  };
+
   const shutdown = async (): Promise<void> => {
     await mcpManager.closeAll();
     try {
@@ -765,7 +849,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     }
   };
 
-  return {
+  const appContextObj: AppContext = {
     directory,
     sessionId,
     resumed,
@@ -792,8 +876,12 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     traceLogger,
     compactContext,
     clearContext,
+    hasConversationHistory,
+    resumeSession,
     connectProvider,
     shutdown,
     createAgentContext,
   };
+  appContextRef = appContextObj;
+  return appContextObj;
 }

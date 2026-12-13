@@ -7,12 +7,22 @@ import { StreamingOutput } from './components/StreamingOutput.js';
 import { ToolStatus, ToolExecution } from './components/ToolStatus.js';
 import { TodoList } from './components/TodoList.js';
 import { PermissionPrompt } from './components/PermissionPrompt.js';
+import { ContinuePrompt } from './components/ContinuePrompt.js';
 import { InputPrompt } from './components/InputPrompt.js';
 import { StatusBar } from './components/StatusBar.js';
 import { ErrorDisplay } from './components/ErrorDisplay.js';
 import { SplashView } from './components/SplashView.js';
 import { SelectDialog } from './components/SelectDialog.js';
 import { InputDialog } from './components/InputDialog.js';
+
+export interface ContinuePromptRequest {
+  used: number;
+  limit: number;
+  defaultExtension: number;
+  filesChanged: string[];
+  todos: TodoItem[];
+  lastAction: string;
+}
 
 export interface AppState {
   messages: Message[];
@@ -23,6 +33,7 @@ export interface AppState {
   isStreaming: boolean;
   isProcessing: boolean;
   permissionRequest: { command: string; toolName: string } | null;
+  continueRequest: ContinuePromptRequest | null;
   error: Error | string | null;
   tokenUsage: number;
   costUsd: number;
@@ -49,6 +60,8 @@ export interface AppController {
   setProcessing: (processing: boolean) => void;
   requestPermission: (toolName: string, command: string) => void;
   clearPermission: () => void;
+  requestContinueIterations: (request: ContinuePromptRequest) => void;
+  clearContinueRequest: () => void;
   setError: (error: Error | string | null) => void;
   clearError: () => void;
   addTokens: (count: number) => void;
@@ -65,6 +78,7 @@ export interface AppProps {
   initialState?: Partial<AppState>;
   onSubmitPrompt: (prompt: string, controller: AppController) => void;
   onPermissionResponse: (response: 'allow' | 'allow_session' | 'deny', toolName: string) => void;
+  onContinueResponse?: (shouldContinue: boolean) => void;
   onCancelRun?: () => void;
   onSelectModel?: (modelId: string) => void;
   model: string;
@@ -82,6 +96,7 @@ export const App: React.FC<AppProps> = ({
   initialState,
   onSubmitPrompt,
   onPermissionResponse,
+  onContinueResponse,
   onCancelRun,
   onSelectModel,
   model,
@@ -114,6 +129,7 @@ export const App: React.FC<AppProps> = ({
     isStreaming: false,
     isProcessing: false,
     permissionRequest: null,
+    continueRequest: null,
     error: null,
     tokenUsage: 0,
     costUsd: 0,
@@ -201,6 +217,14 @@ export const App: React.FC<AppProps> = ({
 
     clearPermission: useCallback(() => {
       setState(s => ({ ...s, permissionRequest: null }));
+    }, []),
+
+    requestContinueIterations: useCallback((request) => {
+      setState(s => ({ ...s, continueRequest: request }));
+    }, []),
+
+    clearContinueRequest: useCallback(() => {
+      setState(s => ({ ...s, continueRequest: null }));
     }, []),
 
     setError: useCallback((error) => {
@@ -338,6 +362,21 @@ export const App: React.FC<AppProps> = ({
                 onDeny={() => handlePermissionResponse('deny')}
               />
             )}
+
+            {state.continueRequest && (
+              <ContinuePrompt
+                used={state.continueRequest.used}
+                limit={state.continueRequest.limit}
+                defaultExtension={state.continueRequest.defaultExtension}
+                filesChanged={state.continueRequest.filesChanged}
+                todos={state.continueRequest.todos}
+                lastAction={state.continueRequest.lastAction}
+                onRespond={(shouldContinue) => {
+                  controller.clearContinueRequest();
+                  onContinueResponse?.(shouldContinue);
+                }}
+              />
+            )}
           </Box>
 
           {dialogState ? (
@@ -415,7 +454,7 @@ export const App: React.FC<AppProps> = ({
                 />
               )}
             </Box>
-          ) : !state.permissionRequest ? (
+          ) : !state.permissionRequest && !state.continueRequest ? (
             <Box marginTop={1} flexShrink={0}>
               <InputPrompt
                 onSubmit={handleSubmit}

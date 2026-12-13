@@ -20,6 +20,7 @@ export interface AgentResult {
   durationMs: number;
   error?: string;
   budgetExceeded?: BudgetExceededDetails;
+  pausedOnIterationLimit?: boolean;
 }
 
 export interface TokenUsage { inputTokens: number; outputTokens: number; totalTokens: number; }
