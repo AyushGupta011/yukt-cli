@@ -1,36 +1,83 @@
 import fs from 'fs-extra';
 import path from 'path';
-import { YuktConfig, YuktConfigSchema, ProviderConfig, LimitsConfig } from './schema.js';
+import {
+  CURRENT_CONFIG_VERSION,
+  YuktConfig,
+  YuktConfigSchema,
+  ProviderConfig,
+  LimitsConfig,
+} from './schema.js';
 import { ExecutionMode } from '@yukt/shared';
 import { getConfigPath, ensureConfigDirs } from './paths.js';
 
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
 export class ConfigManager {
   private config: YuktConfig;
+  private rawData: Record<string, unknown>;
   private configDir?: string;
 
-  private constructor(config: YuktConfig, configDir?: string) {
+  private constructor(config: YuktConfig, rawData: Record<string, unknown>, configDir?: string) {
     this.config = config;
+    this.rawData = rawData;
     this.configDir = configDir;
   }
 
-  static async create(configDir?: string): Promise<ConfigManager> {
+  static async create(
+    configDir?: string,
+    options?: { onNotice?: (message: string) => void },
+  ): Promise<ConfigManager> {
     await ensureConfigDirs(configDir);
     const configPath = getConfigPath(configDir);
     let config: YuktConfig;
+    let rawData: Record<string, unknown>;
 
     if (await fs.pathExists(configPath)) {
       try {
         const raw = await fs.readJson(configPath);
-        config = YuktConfigSchema.parse(raw);
+        if (isPlainRecord(raw)) {
+          rawData = { ...raw };
+          const rawLimits = rawData.limits;
+          if (
+            rawData.configVersion === undefined &&
+            isPlainRecord(rawLimits) &&
+            rawLimits.maxAgentIterations === 3
+          ) {
+            const backupPath = `${configPath}.bak`;
+            await fs.copy(configPath, backupPath, { overwrite: true });
+            const nextLimits = { ...rawLimits };
+            delete nextLimits.maxAgentIterations;
+            if (Object.keys(nextLimits).length === 0) {
+              delete rawData.limits;
+            } else {
+              rawData.limits = nextLimits;
+            }
+            rawData.configVersion = CURRENT_CONFIG_VERSION;
+            await fs.writeJson(configPath, rawData, { spaces: 2 });
+            const notice = `[yukt] Migrated legacy config (${configPath}): dropped old default limits.maxAgentIterations=3 (backup saved at ${backupPath}).`;
+            if (options?.onNotice) {
+              options.onNotice(notice);
+            } else {
+              console.error(notice);
+            }
+          }
+        } else {
+          rawData = { configVersion: CURRENT_CONFIG_VERSION };
+        }
+        config = YuktConfigSchema.parse(rawData);
       } catch (_err) {
-        config = YuktConfigSchema.parse({});
+        rawData = { configVersion: CURRENT_CONFIG_VERSION };
+        config = YuktConfigSchema.parse(rawData);
       }
     } else {
-      config = YuktConfigSchema.parse({});
-      await fs.writeJson(configPath, config, { spaces: 2 });
+      rawData = { configVersion: CURRENT_CONFIG_VERSION };
+      config = YuktConfigSchema.parse(rawData);
+      await fs.writeJson(configPath, rawData, { spaces: 2 });
     }
 
-    return new ConfigManager(config, configDir);
+    return new ConfigManager(config, rawData, configDir);
   }
 
   getConfig(): YuktConfig {
@@ -59,6 +106,7 @@ export class ConfigManager {
 
   async setDefaultModel(model: string): Promise<void> {
     this.config.defaultModel = model;
+    this.rawData.defaultModel = model;
     await this.save();
   }
 
@@ -69,17 +117,22 @@ export class ConfigManager {
     } else {
       this.config.providers.push(config);
     }
+    this.rawData.providers = this.config.providers;
     await this.save();
   }
 
   async removeProvider(id: string): Promise<void> {
     this.config.providers = this.config.providers.filter(p => p.id !== id);
+    this.rawData.providers = this.config.providers;
     await this.save();
   }
 
   async save(): Promise<void> {
     const configPath = getConfigPath(this.configDir);
-    await fs.writeJson(configPath, this.config, { spaces: 2 });
+    if (this.rawData.configVersion === undefined) {
+      this.rawData.configVersion = CURRENT_CONFIG_VERSION;
+    }
+    await fs.writeJson(configPath, this.rawData, { spaces: 2 });
   }
 
   async loadProjectConfig(projectDir: string, options?: { trusted?: boolean }): Promise<YuktConfig> {

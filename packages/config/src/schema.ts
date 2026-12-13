@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const CURRENT_CONFIG_VERSION = 1;
+
 export const LimitsSchema = z.object({
   maxToolCalls: z.number().int().positive().default(100),
   maxAgentIterations: z.number().int().positive().optional(),
@@ -39,6 +41,7 @@ export const ModelPricingEntrySchema = z.object({
 });
 
 export const YuktConfigSchema = z.object({
+  configVersion: z.number().int().positive().optional(),
   defaultModel: z.string().optional(),
   mode: z.enum(['ask', 'edit', 'auto']).default('edit'),
   limits: LimitsSchema.prefault({}),
