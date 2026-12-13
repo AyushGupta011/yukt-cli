@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { ToolGateway } from '@yukt/tools';
+import { PermissionManager, ToolGateway } from '@yukt/tools';
 import { calculateModelCost } from '@yukt/config';
 import {
   ToolDefinition,
@@ -9,9 +9,112 @@ import {
   runWithRetryObserver,
 } from '@yukt/models';
 import { compactMessages, CompactResult, countMessagesTokens, countTokens } from '@yukt/context';
-import { BudgetExceededError, CancellationError, Message, AgentResult, ToolCall } from '@yukt/shared';
-import { AgentContext, Agent, EventBus } from './types.js';
+import {
+  AgentResult,
+  BudgetExceededDetails,
+  BudgetExceededError,
+  BudgetExceededReason,
+  CancellationError,
+  DEFAULT_ITERATION_EXTENSION,
+  Message,
+  TodoItem,
+  ToolCall,
+} from '@yukt/shared';
+import { AgentContext, Agent, EventBus, IterationLimitPromptInfo } from './types.js';
 import { zodSchemaToJsonSchema } from './schema-utils.js';
+
+const PARALLEL_SAFE_TOOLS = new Set([
+  'read_file',
+  'list_directory',
+  'search_files',
+  'search_code',
+]);
+
+function wrapPermissionsForActiveTimer(
+  permissions: PermissionManager,
+  safety: AgentContext['safety'],
+): PermissionManager {
+  return {
+    check: async (tool, input, opts) => {
+      safety.pauseActiveTime();
+      try {
+        return await permissions.check(tool, input, opts);
+      } finally {
+        safety.resumeActiveTime();
+      }
+    },
+    requestPermission: async (tool, input, description) => {
+      safety.pauseActiveTime();
+      try {
+        return await permissions.requestPermission(tool, input, description);
+      } finally {
+        safety.resumeActiveTime();
+      }
+    },
+    grantForSession: (toolName) => permissions.grantForSession(toolName),
+    isGrantedForSession: (toolName) => permissions.isGrantedForSession(toolName),
+    setInjectionTainted: (tainted) => permissions.setInjectionTainted?.(tainted),
+    isInjectionTainted: () => permissions.isInjectionTainted?.() ?? false,
+  };
+}
+
+function limitNameToReason(limitName: string): BudgetExceededReason {
+  switch (limitName) {
+    case 'maxAgentIterations':
+      return 'iterations';
+    case 'maxToolCalls':
+      return 'tool_calls';
+    case 'maxCostUsd':
+      return 'cost';
+    case 'maxTimeMs':
+      return 'time';
+    case 'maxTokens':
+      return 'tokens';
+    default:
+      return 'budget';
+  }
+}
+
+function summarizeToolCallsAction(toolCalls: ToolCall[]): string {
+  const parts = toolCalls.slice(0, 3).map((tc) => {
+    const args = (tc.arguments ?? {}) as Record<string, unknown>;
+    const target =
+      (typeof args.path === 'string' && args.path) ||
+      (typeof args.command === 'string' && args.command.slice(0, 40)) ||
+      (typeof args.pattern === 'string' && args.pattern) ||
+      (typeof args.action === 'string' && args.action) ||
+      '';
+    return target ? `${tc.name}(${target})` : tc.name;
+  });
+  const suffix = toolCalls.length > 3 ? ` (+${toolCalls.length - 3} more)` : '';
+  return `${parts.join(', ')}${suffix}`;
+}
+
+function formatProgressSummary(params: {
+  used: number;
+  limit: number;
+  filesChanged: string[];
+  todos: TodoItem[];
+  lastAction: string;
+}): string {
+  const filesLine =
+    params.filesChanged.length > 0
+      ? `Files changed (${params.filesChanged.length}): ${params.filesChanged.join(', ')}`
+      : 'Files changed: none';
+  const doneCount = params.todos.filter((t) => t.status === 'completed').length;
+  const todoLine =
+    params.todos.length > 0
+      ? `Todos (${doneCount}/${params.todos.length} completed): ${params.todos
+          .map((t) => `[${t.status}] ${t.content}`)
+          .join('; ')}`
+      : 'Todos: none';
+  return [
+    `Iteration limit reached (${params.used}/${params.limit} iterations). Progress so far:`,
+    `- ${filesLine}`,
+    `- ${todoLine}`,
+    `- Last action: ${params.lastAction}`,
+  ].join('\n');
+}
 
 function getPendingTailToolCalls(messages: Message[]): ToolCall[] {
   let lastAssistantIdx = -1;
@@ -171,6 +274,7 @@ export class AgentRuntime {
 
   async runAgent(agent: Agent, context: AgentContext): Promise<AgentResult> {
     const startTime = Date.now();
+    context.safety.enableActiveTimeTracking();
     const runId = context.agentRunId || randomUUID();
     this.eventBus.emit({
       type: 'agent.started',
@@ -202,6 +306,7 @@ export class AgentRuntime {
     let hasUnknownCost = false;
     let toolCallsCount = 0;
     let steps = 0;
+    let lastAction = 'Starting task';
     let lastReportedUsage: { tokens: number; messageCount: number } | undefined;
 
     const toolDefs = this.buildToolDefinitions();
@@ -211,6 +316,7 @@ export class AgentRuntime {
       const pendingTail = getPendingTailToolCalls(context.messages);
       if (pendingTail.length > 0) {
         toolCallsCount += pendingTail.length;
+        lastAction = context.safety.validateOutput(summarizeToolCallsAction(pendingTail));
         const resumedToolResults = await this.executeToolCalls(pendingTail, context, runId);
         context.messages.push(...resumedToolResults);
         this.checkpointSession(context);
@@ -224,15 +330,131 @@ export class AgentRuntime {
           throw new CancellationError('Agent execution aborted');
         }
 
-        steps += 1;
-
-        // Record iteration and enforce step/token/time/cost budget
-        context.safety.recordAgentIteration();
-        const budgetOk = context.safety.checkBudget();
+        // Enforce iteration & session caps BEFORE starting the iteration (prevents N+1 overshoot)
+        const budgetOk = context.safety.checkBeforeIteration();
         if (!budgetOk.allowed) {
+          if (budgetOk.limitName === 'maxAgentIterations' && context.onIterationLimitReached) {
+            const used = budgetOk.actual ?? steps;
+            const limit = budgetOk.limit ?? context.limits.maxAgentIterations ?? 0;
+            const filesChanged = [...context.taskState.filesChanged];
+            const todos = [...(context.todos ?? [])];
+            const summaryText = formatProgressSummary({
+              used,
+              limit,
+              filesChanged,
+              todos,
+              lastAction,
+            });
+            const promptInfo: IterationLimitPromptInfo = {
+              used,
+              limit,
+              defaultExtension: DEFAULT_ITERATION_EXTENSION,
+              filesChanged,
+              todos,
+              lastAction,
+              summaryText,
+            };
+            const decision = await context.onIterationLimitReached(promptInfo);
+            const shouldContinue =
+              typeof decision === 'boolean' ? decision : Boolean(decision?.continue);
+
+            if (shouldContinue) {
+              // Cost and wall-time caps stay session-level and are NEVER extended by continuation
+              const capsAfterPrompt = context.safety.checkSessionCaps();
+              if (!capsAfterPrompt.allowed) {
+                this.eventBus.emit({
+                  type: 'budget.event',
+                  sessionId: context.sessionId,
+                  limitName: capsAfterPrompt.limitName,
+                  exceeded: true,
+                  message: capsAfterPrompt.reason || 'Budget exceeded',
+                  costUsd: totalCostUsd,
+                  tokensUsed: totalInputTokens + totalOutputTokens,
+                  timestamp: new Date(),
+                });
+                throw new BudgetExceededError(
+                  capsAfterPrompt.reason || 'Budget exceeded',
+                  capsAfterPrompt.limitName || 'budget',
+                  capsAfterPrompt.limit ?? 0,
+                  capsAfterPrompt.actual ?? 0,
+                );
+              }
+              const extra =
+                typeof decision === 'object' &&
+                decision.additionalIterations !== undefined &&
+                decision.additionalIterations > 0
+                  ? Math.floor(decision.additionalIterations)
+                  : DEFAULT_ITERATION_EXTENSION;
+              const newLimit = context.safety.extendAgentIterations(extra);
+              context.limits = { ...context.limits, maxAgentIterations: newLimit };
+              this.eventBus.emit({
+                type: 'budget.event',
+                sessionId: context.sessionId,
+                limitName: 'maxAgentIterations',
+                exceeded: false,
+                message: `Extended iteration budget by +${extra} (limit ${newLimit}).`,
+                iterationsUsed: used,
+                iterationsLimit: newLimit,
+                toolCallsUsed: toolCallsCount,
+                toolCallsLimit: context.safety.getBudgetLimits().maxToolCalls,
+                timestamp: new Date(),
+              });
+              continue;
+            }
+
+            // User declined continuation: checkpoint cleanly and pause without hard error
+            this.checkpointSession(context);
+            const costKnown =
+              !hasUnknownCost && (hasKnownCost || totalInputTokens + totalOutputTokens === 0);
+            const finalCostUsd = hasKnownCost ? totalCostUsd : costKnown ? 0 : null;
+            const durationMs = Date.now() - startTime;
+            const pauseMessage = `${summaryText}\n\nPaused cleanly at ${used}/${limit} iterations. Type "continue" or run \`yukt --resume ${context.sessionId}\` to continue.`;
+            const pausedResult: AgentResult = {
+              agentId: agent.id,
+              status: 'completed',
+              pausedOnIterationLimit: true,
+              output: pauseMessage,
+              filesChanged,
+              toolCalls: toolCallsCount,
+              steps,
+              tokensUsed: {
+                inputTokens: totalInputTokens,
+                outputTokens: totalOutputTokens,
+                totalTokens: totalInputTokens + totalOutputTokens,
+              },
+              costUsd: finalCostUsd,
+              costKnown,
+              durationMs,
+            };
+
+            context.persistence?.finishRun({
+              runId,
+              sessionId: context.sessionId,
+              status: 'paused',
+              output: pauseMessage,
+              tokensInput: totalInputTokens,
+              tokensOutput: totalOutputTokens,
+              steps,
+              costUsd: finalCostUsd,
+              durationMs,
+              sessionStatus: 'paused',
+            });
+
+            this.eventBus.emit({
+              type: 'agent.completed',
+              sessionId: context.sessionId,
+              agentId: agent.id,
+              result: pausedResult,
+              timestamp: new Date(),
+            });
+
+            return pausedResult;
+          }
+
           this.eventBus.emit({
             type: 'budget.event',
             sessionId: context.sessionId,
+            limitName: budgetOk.limitName,
             exceeded: true,
             message: budgetOk.reason || 'Budget exceeded',
             costUsd: totalCostUsd,
@@ -241,11 +463,28 @@ export class AgentRuntime {
           });
           throw new BudgetExceededError(
             budgetOk.reason || 'Budget exceeded',
-            'budget',
-            0,
-            0,
+            budgetOk.limitName || 'budget',
+            budgetOk.limit ?? 0,
+            budgetOk.actual ?? 0,
           );
         }
+
+        steps += 1;
+        context.safety.recordAgentIteration();
+        const iterUsageSnapshot = context.safety.getBudgetUsage();
+        const iterLimitsSnapshot = context.safety.getBudgetLimits();
+        this.eventBus.emit({
+          type: 'budget.event',
+          sessionId: context.sessionId,
+          limitName: 'maxAgentIterations',
+          exceeded: false,
+          message: '',
+          iterationsUsed: iterUsageSnapshot.agentIterations,
+          iterationsLimit: iterLimitsSnapshot.maxAgentIterations ?? context.limits.maxAgentIterations,
+          toolCallsUsed: iterUsageSnapshot.toolCalls,
+          toolCallsLimit: iterLimitsSnapshot.maxToolCalls ?? context.limits.maxToolCalls,
+          timestamp: new Date(),
+        });
 
         const compacted = await compactAgentContext(context, this.eventBus, false);
         if (compacted.compacted) {
@@ -310,54 +549,59 @@ export class AgentRuntime {
 
         const callStartTime = Date.now();
         let response: GenerateResponse;
-        if (context.modelRouter) {
-          const initialProviderId = context.provider.id;
-          const initialModelId = context.model.id;
-          const fallbackResult = await context.modelRouter.executeWithFallback(
-            {
-              taskComplexity: 'moderate',
-              requiresTools: true,
-              requiresStreaming: context.model.supportsStreaming,
-              requiresVision: false,
-              preferredProvider: initialProviderId,
-              preferredModel: initialModelId,
-              fallbackModels: context.fallbackModels,
-              fallbackProviders: context.fallbackProviders,
-              freeMode: false,
-            },
-            ({ provider, model }) =>
-              runSingleProvider(provider, model.id, model.supportsStreaming),
-          );
+        context.safety.beginActiveTime();
+        try {
+          if (context.modelRouter) {
+            const initialProviderId = context.provider.id;
+            const initialModelId = context.model.id;
+            const fallbackResult = await context.modelRouter.executeWithFallback(
+              {
+                taskComplexity: 'moderate',
+                requiresTools: true,
+                requiresStreaming: context.model.supportsStreaming,
+                requiresVision: false,
+                preferredProvider: initialProviderId,
+                preferredModel: initialModelId,
+                fallbackModels: context.fallbackModels,
+                fallbackProviders: context.fallbackProviders,
+                freeMode: false,
+              },
+              ({ provider, model }) =>
+                runSingleProvider(provider, model.id, model.supportsStreaming),
+            );
 
-          for (const attempt of fallbackResult.fallbacks) {
-            this.eventBus.emit({
-              type: 'model.request.failed',
-              sessionId: context.sessionId,
-              provider: attempt.provider,
-              model: attempt.model,
-              error: attempt.reason,
-              timestamp: new Date(),
-            });
-            this.eventBus.emit({
-              type: 'model.fallback',
-              sessionId: context.sessionId,
-              fromProvider: attempt.provider,
-              fromModel: attempt.model,
-              toProvider: fallbackResult.provider.id,
-              toModel: fallbackResult.model.id,
-              reason: attempt.reason,
-              timestamp: new Date(),
-            });
+            for (const attempt of fallbackResult.fallbacks) {
+              this.eventBus.emit({
+                type: 'model.request.failed',
+                sessionId: context.sessionId,
+                provider: attempt.provider,
+                model: attempt.model,
+                error: attempt.reason,
+                timestamp: new Date(),
+              });
+              this.eventBus.emit({
+                type: 'model.fallback',
+                sessionId: context.sessionId,
+                fromProvider: attempt.provider,
+                fromModel: attempt.model,
+                toProvider: fallbackResult.provider.id,
+                toModel: fallbackResult.model.id,
+                reason: attempt.reason,
+                timestamp: new Date(),
+              });
+            }
+            context.provider = fallbackResult.provider;
+            context.model = fallbackResult.model;
+            response = fallbackResult.value;
+          } else {
+            response = await runSingleProvider(
+              context.provider,
+              context.model.id,
+              context.model.supportsStreaming,
+            );
           }
-          context.provider = fallbackResult.provider;
-          context.model = fallbackResult.model;
-          response = fallbackResult.value;
-        } else {
-          response = await runSingleProvider(
-            context.provider,
-            context.model.id,
-            context.model.supportsStreaming,
-          );
+        } finally {
+          context.safety.endActiveTime();
         }
         const latencyMs = Math.max(0, Date.now() - callStartTime);
 
@@ -441,7 +685,7 @@ export class AgentRuntime {
           });
         }
 
-        const budgetAfterModel = context.safety.checkBudget();
+        const budgetAfterModel = context.safety.checkSessionCaps();
         if (!budgetAfterModel.allowed) {
           if (response.toolCalls && response.toolCalls.length > 0) {
             for (const tc of response.toolCalls) {
@@ -456,6 +700,7 @@ export class AgentRuntime {
           this.eventBus.emit({
             type: 'budget.event',
             sessionId: context.sessionId,
+            limitName: budgetAfterModel.limitName,
             exceeded: true,
             message: budgetAfterModel.reason || 'Budget exceeded',
             costUsd: totalCostUsd,
@@ -464,14 +709,15 @@ export class AgentRuntime {
           });
           throw new BudgetExceededError(
             budgetAfterModel.reason || 'Budget exceeded',
-            'budget',
-            0,
-            0,
+            budgetAfterModel.limitName || 'budget',
+            budgetAfterModel.limit ?? 0,
+            budgetAfterModel.actual ?? 0,
           );
         }
 
         if (response.toolCalls && response.toolCalls.length > 0) {
           toolCallsCount += response.toolCalls.length;
+          lastAction = context.safety.validateOutput(summarizeToolCallsAction(response.toolCalls));
           const toolResults = await this.executeToolCalls(response.toolCalls, context, runId);
           context.messages.push(...toolResults);
           this.checkpointSession(context);
@@ -552,6 +798,15 @@ export class AgentRuntime {
       const isBudget = error instanceof BudgetExceededError || errObj?.name === 'BudgetExceededError';
       const safeError = context.safety.validateOutput(errMsg);
       const status = isCancelled ? 'cancelled' : isBudget ? 'budget_exceeded' : 'failed';
+      const budgetExceeded: BudgetExceededDetails | undefined =
+        isBudget && error instanceof BudgetExceededError
+          ? {
+              reason: limitNameToReason(error.limitName),
+              limitName: error.limitName,
+              used: error.actual,
+              limit: error.limit,
+            }
+          : undefined;
       const costKnown = !hasUnknownCost && (hasKnownCost || totalInputTokens + totalOutputTokens === 0);
       const finalCostUsd = hasKnownCost ? totalCostUsd : costKnown ? 0 : null;
       const durationMs = Date.now() - startTime;
@@ -572,6 +827,7 @@ export class AgentRuntime {
         costUsd: finalCostUsd,
         costKnown,
         durationMs,
+        ...(budgetExceeded ? { budgetExceeded } : {}),
       };
 
       this.checkpointSession(context);
@@ -767,176 +1023,131 @@ export class AgentRuntime {
     };
   }
 
-  private async executeToolCalls(
-    toolCalls: ToolCall[],
+  private getCompletedToolCall(call: ToolCall, context: AgentContext) {
+    return (
+      context.completedToolCalls?.get(call.id) ??
+      (() => {
+        const rec = context.persistence?.toolCalls.findById(call.id);
+        return rec?.success ? rec : undefined;
+      })()
+    );
+  }
+
+  private async executeSingleToolCall(
+    call: ToolCall,
     context: AgentContext,
     agentRunId?: string,
-  ): Promise<Message[]> {
-    const results: Message[] = [];
+  ): Promise<{ message: Message; finalize: () => void }> {
+    const toolName = call.name;
+    const toolArgs = call.arguments || {};
 
-    for (let idx = 0; idx < toolCalls.length; idx++) {
-      const call = toolCalls[idx];
-      if (!call) continue;
-      if (context.signal.aborted) {
-        for (let j = idx; j < toolCalls.length; j++) {
-          const pending = toolCalls[j];
-          if (!pending) continue;
-          results.push({
+    this.eventBus.emit({
+      type: 'tool.requested',
+      sessionId: context.sessionId,
+      toolName,
+      toolCallId: call.id,
+      timestamp: new Date(),
+    });
+
+    try {
+      const isSafe = context.safety.validateInput(JSON.stringify(toolArgs));
+      if (!isSafe.allowed) {
+        return {
+          message: {
             role: 'tool',
-            toolCallId: pending.id,
-            content: 'Tool execution aborted by user.',
+            toolCallId: call.id,
+            content: `Tool execution blocked by safety policy: ${isSafe.reason}`,
+          },
+          finalize: () => {},
+        };
+      }
+
+      // Snapshot before first modifying tool call (never touching HEAD/branch)
+      if (context.snapshotManager) {
+        const snap = await context.snapshotManager.prepareBeforeToolCall(toolName, toolArgs);
+        if (snap.created && snap.snapshotId) {
+          this.eventBus.emit({
+            type: 'checkpoint.created',
+            sessionId: context.sessionId,
+            checkpointId: snap.snapshotId,
+            timestamp: new Date(),
           });
         }
-        return results;
       }
 
-      // Idempotent resume: skip side-effecting or already-completed tool calls recorded in storage
-      const existingDone =
-        context.completedToolCalls?.get(call.id) ??
-        (() => {
-          const rec = context.persistence?.toolCalls.findById(call.id);
-          return rec?.success ? rec : undefined;
-        })();
-      if (existingDone) {
-        results.push({
-          role: 'tool',
-          toolCallId: call.id,
-          content: existingDone.output ?? '',
-        });
-        continue;
-      }
-
-      context.safety.recordToolCall();
-      const toolBudget = context.safety.checkBudget();
-      if (!toolBudget.allowed) {
-        for (let j = idx; j < toolCalls.length; j++) {
-          const pending = toolCalls[j];
-          if (!pending) continue;
-          results.push({
-            role: 'tool',
-            toolCallId: pending.id,
-            content: `Tool execution skipped: ${toolBudget.reason || 'Budget exceeded'}`,
-          });
-        }
-        context.messages.push(...results);
-        this.eventBus.emit({
-          type: 'budget.event',
-          sessionId: context.sessionId,
-          limitName: 'maxToolCalls',
-          exceeded: true,
-          message: toolBudget.reason || 'Tool call budget exceeded',
-          timestamp: new Date(),
-        });
-        throw new BudgetExceededError(
-          toolBudget.reason || 'Tool call budget exceeded',
-          'maxToolCalls',
-          0,
-          0,
-        );
-      }
-
-      const toolName = call.name;
-      const toolArgs = call.arguments || {};
-
-      // Emit tool.requested
       this.eventBus.emit({
-        type: 'tool.requested',
+        type: 'tool.started',
         sessionId: context.sessionId,
         toolName,
         toolCallId: call.id,
-        timestamp: new Date()
+        timestamp: new Date(),
       });
 
-      try {
-        const isSafe = context.safety.validateInput(JSON.stringify(toolArgs));
-        if (!isSafe.allowed) {
-          results.push({
-            role: 'tool',
-            toolCallId: call.id,
-            content: `Tool execution blocked by safety policy: ${isSafe.reason}`
+      const timedPermissions = wrapPermissionsForActiveTimer(context.permissions, context.safety);
+      context.safety.beginActiveTime();
+      const result = await (async () => {
+        try {
+          return await this.toolGateway.execute(toolName, toolArgs, {
+            sessionId: context.sessionId,
+            workspaceDir: context.workspace,
+            signal: context.signal,
+            permissions: timedPermissions,
+            logger: context.logger,
+            sandbox: context.sandbox,
+            sandboxImage: context.sandboxImage,
+            todos: (context.todos ??= []),
+            injectionTainted: context.injectionTainted,
+            onTodoUpdate: (todos) => {
+              context.todos = todos;
+              this.eventBus.emit({
+                type: 'todo.updated',
+                sessionId: context.sessionId,
+                todos,
+                timestamp: new Date(),
+              });
+            },
+            onInjectionDetected: (info) => {
+              context.injectionTainted = true;
+              this.eventBus.emit({
+                type: 'security.injection_detected',
+                sessionId: context.sessionId,
+                toolName: info.toolName,
+                source: info.source,
+                patterns: info.patterns,
+                timestamp: new Date(),
+              });
+            },
+            onPolicyDecision: (info) => {
+              this.eventBus.emit({
+                type: 'policy.decision',
+                sessionId: context.sessionId,
+                toolName: info.toolName,
+                decision: info.decision,
+                reason: info.reason,
+                timestamp: new Date(),
+              });
+            },
           });
-          continue;
+        } finally {
+          context.safety.endActiveTime();
         }
+      })();
+      if (result.metadata?.injectionDetected || context.permissions.isInjectionTainted?.()) {
+        context.injectionTainted = true;
+      }
 
-        // Snapshot before first modifying tool call (never touching HEAD/branch)
-        if (context.snapshotManager) {
-          const snap = await context.snapshotManager.prepareBeforeToolCall(toolName, toolArgs);
-          if (snap.created && snap.snapshotId) {
-            this.eventBus.emit({
-              type: 'checkpoint.created',
-              sessionId: context.sessionId,
-              checkpointId: snap.snapshotId,
-              timestamp: new Date(),
-            });
-          }
-        }
+      const safeOutput = result.output ? context.safety.validateOutput(result.output) : '';
+      const sanitizedError = result.error ? context.safety.validateOutput(result.error) : undefined;
+      let resultContent: string;
+      if (result.success) {
+        resultContent = safeOutput;
+      } else if (safeOutput && sanitizedError) {
+        resultContent = `${safeOutput.endsWith('\n') ? safeOutput : `${safeOutput}\n`}[error] ${sanitizedError}`;
+      } else {
+        resultContent = sanitizedError || safeOutput || 'Tool execution failed.';
+      }
 
-        // Emit tool.started
-        this.eventBus.emit({
-          type: 'tool.started',
-          sessionId: context.sessionId,
-          toolName,
-          toolCallId: call.id,
-          timestamp: new Date()
-        });
-
-        const result = await this.toolGateway.execute(toolName, toolArgs, {
-          sessionId: context.sessionId,
-          workspaceDir: context.workspace,
-          signal: context.signal,
-          permissions: context.permissions,
-          logger: context.logger,
-          sandbox: context.sandbox,
-          sandboxImage: context.sandboxImage,
-          todos: (context.todos ??= []),
-          injectionTainted: context.injectionTainted,
-          onTodoUpdate: (todos) => {
-            context.todos = todos;
-            this.eventBus.emit({
-              type: 'todo.updated',
-              sessionId: context.sessionId,
-              todos,
-              timestamp: new Date(),
-            });
-          },
-          onInjectionDetected: (info) => {
-            context.injectionTainted = true;
-            this.eventBus.emit({
-              type: 'security.injection_detected',
-              sessionId: context.sessionId,
-              toolName: info.toolName,
-              source: info.source,
-              patterns: info.patterns,
-              timestamp: new Date(),
-            });
-          },
-          onPolicyDecision: (info) => {
-            this.eventBus.emit({
-              type: 'policy.decision',
-              sessionId: context.sessionId,
-              toolName: info.toolName,
-              decision: info.decision,
-              reason: info.reason,
-              timestamp: new Date(),
-            });
-          },
-        });
-        if (result.metadata?.injectionDetected || context.permissions.isInjectionTainted?.()) {
-          context.injectionTainted = true;
-        }
-
-        const safeOutput = result.output ? context.safety.validateOutput(result.output) : '';
-        const sanitizedError = result.error ? context.safety.validateOutput(result.error) : undefined;
-        let resultContent: string;
-        if (result.success) {
-          resultContent = safeOutput;
-        } else if (safeOutput && sanitizedError) {
-          resultContent = `${safeOutput.endsWith('\n') ? safeOutput : `${safeOutput}\n`}[error] ${sanitizedError}`;
-        } else {
-          resultContent = sanitizedError || safeOutput || 'Tool execution failed.';
-        }
-
-        // Track file changes in task state
+      const finalize = () => {
         if (['write_file', 'edit_file', 'create_file'].includes(toolName) && result.success) {
           const argsRecord = toolArgs as Record<string, unknown>;
           const filePath =
@@ -971,7 +1182,6 @@ export class AgentRuntime {
           });
         }
 
-        // Single source of truth for conversation messages: do NOT duplicate tool results in system prompt
         if (result.success) {
           this.eventBus.emit({
             type: 'tool.completed',
@@ -979,7 +1189,7 @@ export class AgentRuntime {
             toolName,
             toolCallId: call.id,
             result: { ...result, output: safeOutput, error: sanitizedError },
-            timestamp: new Date()
+            timestamp: new Date(),
           });
         } else {
           this.eventBus.emit({
@@ -988,42 +1198,165 @@ export class AgentRuntime {
             toolName,
             toolCallId: call.id,
             error: sanitizedError || 'Unknown tool error',
-            timestamp: new Date()
+            timestamp: new Date(),
           });
         }
+      };
 
-        results.push({
+      return {
+        message: {
           role: 'tool',
           toolCallId: call.id,
-          content: resultContent
-        });
-
-      } catch (error: unknown) {
-        const msg = error instanceof Error ? error.message : String(error);
-        const safeMsg = context.safety.validateOutput(msg);
-        context.persistence?.recordToolCall({
-          toolCall: call,
-          sessionId: context.sessionId,
-          agentRunId,
-          output: `Error: ${safeMsg}`,
-          success: false,
-          durationMs: 0,
-        });
-        this.eventBus.emit({
-          type: 'tool.failed',
-          sessionId: context.sessionId,
-          toolName,
-          toolCallId: call.id,
-          error: safeMsg,
-          timestamp: new Date()
-        });
-
-        results.push({
+          content: resultContent,
+        },
+        finalize,
+      };
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const safeMsg = context.safety.validateOutput(msg);
+      return {
+        message: {
           role: 'tool',
           toolCallId: call.id,
-          content: `Error: ${safeMsg}`
-        });
+          content: `Error: ${safeMsg}`,
+        },
+        finalize: () => {
+          context.persistence?.recordToolCall({
+            toolCall: call,
+            sessionId: context.sessionId,
+            agentRunId,
+            output: `Error: ${safeMsg}`,
+            success: false,
+            durationMs: 0,
+          });
+          this.eventBus.emit({
+            type: 'tool.failed',
+            sessionId: context.sessionId,
+            toolName,
+            toolCallId: call.id,
+            error: safeMsg,
+            timestamp: new Date(),
+          });
+        },
+      };
+    }
+  }
+
+  private async executeToolCalls(
+    toolCalls: ToolCall[],
+    context: AgentContext,
+    agentRunId?: string,
+  ): Promise<Message[]> {
+    const results: Message[] = [];
+
+    let idx = 0;
+    while (idx < toolCalls.length) {
+      const call = toolCalls[idx];
+      if (!call) {
+        idx += 1;
+        continue;
       }
+      if (context.signal.aborted) {
+        for (let j = idx; j < toolCalls.length; j++) {
+          const pending = toolCalls[j];
+          if (!pending) continue;
+          results.push({
+            role: 'tool',
+            toolCallId: pending.id,
+            content: 'Tool execution aborted by user.',
+          });
+        }
+        return results;
+      }
+
+      const canRunInParallel = (tc: ToolCall): boolean =>
+        PARALLEL_SAFE_TOOLS.has(tc.name) &&
+        this.toolGateway.evaluateDecision(tc.name, tc.arguments || {}, {
+          workspaceDir: context.workspace,
+          injectionTainted: context.injectionTainted,
+          permissions: context.permissions,
+        }) !== 'ask';
+
+      // Group contiguous independent read-only calls whose policy decision is not 'ask'
+      const batchEnd = canRunInParallel(call)
+        ? (() => {
+            let end = idx + 1;
+            while (end < toolCalls.length) {
+              const next = toolCalls[end];
+              if (!next || !canRunInParallel(next)) break;
+              end += 1;
+            }
+            return end;
+          })()
+        : idx + 1;
+
+      const batchTasks: Array<Promise<{ message: Message; finalize: () => void }>> = [];
+      for (let b = idx; b < batchEnd; b++) {
+        const batchCall = toolCalls[b];
+        if (!batchCall) continue;
+
+        const existingDone = this.getCompletedToolCall(batchCall, context);
+        if (existingDone) {
+          batchTasks.push(
+            Promise.resolve({
+              message: {
+                role: 'tool',
+                toolCallId: batchCall.id,
+                content: existingDone.output ?? '',
+              },
+              finalize: () => {},
+            }),
+          );
+          continue;
+        }
+
+        const toolBudget = context.safety.checkBeforeToolCall();
+        if (!toolBudget.allowed) {
+          if (batchTasks.length > 0) {
+            const settled = await Promise.all(batchTasks);
+            for (const outcome of settled) {
+              outcome.finalize();
+              results.push(outcome.message);
+            }
+          }
+          for (let j = b; j < toolCalls.length; j++) {
+            const pending = toolCalls[j];
+            if (!pending) continue;
+            results.push({
+              role: 'tool',
+              toolCallId: pending.id,
+              content: `Tool execution skipped: ${toolBudget.reason || 'Budget exceeded'}`,
+            });
+          }
+          context.messages.push(...results);
+          this.eventBus.emit({
+            type: 'budget.event',
+            sessionId: context.sessionId,
+            limitName: toolBudget.limitName || 'maxToolCalls',
+            exceeded: true,
+            message: toolBudget.reason || 'Tool call budget exceeded',
+            timestamp: new Date(),
+          });
+          throw new BudgetExceededError(
+            toolBudget.reason || 'Tool call budget exceeded',
+            toolBudget.limitName || 'maxToolCalls',
+            toolBudget.limit ?? 0,
+            toolBudget.actual ?? 0,
+          );
+        }
+
+        context.safety.recordToolCall();
+        batchTasks.push(this.executeSingleToolCall(batchCall, context, agentRunId));
+      }
+
+      if (batchTasks.length > 0) {
+        const settled = await Promise.all(batchTasks);
+        for (const outcome of settled) {
+          outcome.finalize();
+          results.push(outcome.message);
+        }
+      }
+      idx = batchEnd;
     }
 
     return results;

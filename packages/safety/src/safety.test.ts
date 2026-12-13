@@ -114,6 +114,99 @@ describe('BudgetEnforcer', () => {
     expect(result.exceeded).toBe(true);
     expect(result.message).toContain('Cost budget exceeded');
   });
+
+  it('stops before exceeding iteration or tool limits and distinguishes counters', () => {
+    const enforcer = new BudgetEnforcer({
+      maxAgentIterations: 3,
+      maxToolCalls: 2,
+    });
+
+    for (let i = 0; i < 3; i++) {
+      expect(enforcer.checkBeforeIteration().exceeded).toBe(false);
+      enforcer.recordAgentIteration();
+    }
+    const iterStop = enforcer.checkBeforeIteration();
+    expect(iterStop.exceeded).toBe(true);
+    expect(iterStop.limitName).toBe('maxAgentIterations');
+    expect(iterStop.actual).toBe(3);
+    expect(iterStop.limit).toBe(3);
+    expect(iterStop.message).toContain('3/3');
+    expect(iterStop.message?.toLowerCase()).toContain('iteration');
+
+    // Tool counter stayed 0 and independent until tool calls are recorded
+    expect(enforcer.getUsage().toolCalls).toBe(0);
+    expect(enforcer.checkBeforeToolCall().exceeded).toBe(false);
+    enforcer.recordToolCall();
+    expect(enforcer.checkBeforeToolCall().exceeded).toBe(false);
+    enforcer.recordToolCall();
+    const toolStop = enforcer.checkBeforeToolCall();
+    expect(toolStop.exceeded).toBe(true);
+    expect(toolStop.limitName).toBe('maxToolCalls');
+    expect(toolStop.actual).toBe(2);
+    expect(toolStop.limit).toBe(2);
+    expect(toolStop.message).toContain('2/2');
+    expect(toolStop.message?.toLowerCase()).toContain('tool call');
+  });
+
+  it('extendAgentIterations extends only maxAgentIterations and preserves cost/time caps', () => {
+    const enforcer = new BudgetEnforcer({
+      maxAgentIterations: 3,
+      maxCostUsd: 0.5,
+      maxTimeMs: 1000,
+    });
+    for (let i = 0; i < 3; i++) {
+      enforcer.recordAgentIteration();
+    }
+    expect(enforcer.checkBeforeIteration().exceeded).toBe(true);
+
+    const newLimit = enforcer.extendAgentIterations(20);
+    expect(newLimit).toBe(23);
+    expect(enforcer.checkBeforeIteration().exceeded).toBe(false);
+    expect(enforcer.getLimits().maxCostUsd).toBe(0.5);
+    expect(enforcer.getLimits().maxTimeMs).toBe(1000);
+
+    enforcer.recordCost(0.6);
+    const costStop = enforcer.checkBeforeIteration();
+    expect(costStop.exceeded).toBe(true);
+    expect(costStop.limitName).toBe('maxCostUsd');
+  });
+
+  it('tracks active wall time with an injected clock and ignores idle/paused gaps', () => {
+    let now = 1_000_000;
+    const enforcer = new BudgetEnforcer({ maxTimeMs: 5_000 }, () => now);
+    enforcer.enableActiveTimeTracking();
+
+    // 30-minute idle gap before active work starts -> 0ms consumed
+    now += 30 * 60 * 1000;
+    expect(enforcer.getActiveTimeMs()).toBe(0);
+    expect(enforcer.checkBeforeIteration().exceeded).toBe(false);
+
+    // Active work for 2000ms, with a 10-minute approval pause in the middle -> 2000ms active
+    enforcer.beginActiveTime();
+    now += 1_200;
+    enforcer.pauseActiveTime();
+    now += 10 * 60 * 1000;
+    enforcer.resumeActiveTime();
+    now += 800;
+    enforcer.endActiveTime();
+
+    expect(enforcer.getActiveTimeMs()).toBe(2_000);
+    expect(enforcer.checkSessionCaps().exceeded).toBe(false);
+
+    // Another 30-minute idle gap after resetRun() -> still 2000ms active
+    enforcer.resetRun();
+    now += 30 * 60 * 1000;
+    expect(enforcer.getActiveTimeMs()).toBe(2_000);
+
+    // Active work pushes past 5000ms -> time limit exceeded
+    enforcer.beginActiveTime();
+    now += 3_500;
+    enforcer.endActiveTime();
+    expect(enforcer.getActiveTimeMs()).toBe(5_500);
+    const cap = enforcer.checkSessionCaps();
+    expect(cap.exceeded).toBe(true);
+    expect(cap.limitName).toBe('maxTimeMs');
+  });
 });
 
 describe('SafetyLayer', () => {

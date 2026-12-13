@@ -7,13 +7,16 @@ import {
   InjectionDetectionResult,
   PromptInjectionDetector,
 } from './prompt-injection.js';
-import { BudgetEnforcer, TokenUsage } from './budget-enforcer.js';
+import { BudgetCheckResult, BudgetEnforcer, LimitsConfig, TokenUsage } from './budget-enforcer.js';
 
 export interface SafetyResult {
   allowed: boolean;
   action: 'allow' | 'ask' | 'deny' | 'block';
   reason?: string;
   warnings: string[];
+  limitName?: string;
+  limit?: number;
+  actual?: number;
 }
 
 export class SafetyLayer {
@@ -68,12 +71,67 @@ export class SafetyLayer {
     return { allowed: true, action: 'allow', warnings: [] };
   }
   
-  checkBudget(): SafetyResult {
-    const check = this.budgetEnforcer.check();
+  private toSafetyResult(check: BudgetCheckResult): SafetyResult {
     if (check.exceeded) {
-      return { allowed: false, action: 'block', reason: check.message, warnings: [] };
+      return {
+        allowed: false,
+        action: 'block',
+        reason: check.message,
+        warnings: [],
+        limitName: check.limitName,
+        limit: check.limit,
+        actual: check.actual,
+      };
     }
     return { allowed: true, action: 'allow', warnings: [] };
+  }
+
+  checkBudget(): SafetyResult {
+    return this.toSafetyResult(this.budgetEnforcer.check());
+  }
+
+  checkBeforeIteration(): SafetyResult {
+    return this.toSafetyResult(this.budgetEnforcer.checkBeforeIteration());
+  }
+
+  checkBeforeToolCall(): SafetyResult {
+    return this.toSafetyResult(this.budgetEnforcer.checkBeforeToolCall());
+  }
+
+  checkSessionCaps(): SafetyResult {
+    return this.toSafetyResult(this.budgetEnforcer.checkSessionCaps());
+  }
+
+  extendAgentIterations(additionalIterations: number): number {
+    return this.budgetEnforcer.extendAgentIterations(additionalIterations);
+  }
+
+  getBudgetLimits(): Readonly<LimitsConfig> {
+    return this.budgetEnforcer.getLimits();
+  }
+
+  enableActiveTimeTracking(): void {
+    this.budgetEnforcer.enableActiveTimeTracking();
+  }
+
+  beginActiveTime(): void {
+    this.budgetEnforcer.beginActiveTime();
+  }
+
+  endActiveTime(): void {
+    this.budgetEnforcer.endActiveTime();
+  }
+
+  pauseActiveTime(): void {
+    this.budgetEnforcer.pauseActiveTime();
+  }
+
+  resumeActiveTime(): void {
+    this.budgetEnforcer.resumeActiveTime();
+  }
+
+  getActiveTimeMs(): number {
+    return this.budgetEnforcer.getActiveTimeMs();
   }
 
   recordAgentIteration(): void {

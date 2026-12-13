@@ -19,6 +19,23 @@ export interface ContextCompactionConfig {
 
 export type AgentLogger = YuktLogger;
 
+export interface IterationLimitPromptInfo {
+  used: number;
+  limit: number;
+  defaultExtension: number;
+  filesChanged: string[];
+  todos: TodoItem[];
+  lastAction: string;
+  summaryText: string;
+}
+
+export type IterationLimitDecision =
+  | boolean
+  | {
+      continue: boolean;
+      additionalIterations?: number;
+    };
+
 export interface AgentContext {
   sessionId: string;
   agentRunId?: string;
@@ -53,6 +70,7 @@ export interface AgentContext {
   logger: AgentLogger;
   onEvent: (event: YuktEvent) => void;
   onStream: (content: string) => void;
+  onIterationLimitReached?: (info: IterationLimitPromptInfo) => Promise<IterationLimitDecision>;
 }
 
 export interface TaskState {

@@ -1,5 +1,13 @@
 import { Command } from 'commander';
 import { APP_VERSION, APP_NAME } from '@yukt/shared';
+
+function parseMaxSteps(value: string): number {
+  const n = Number.parseInt(value, 10);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error('--max-steps must be a positive integer');
+  }
+  return n;
+}
 import { startInteractive } from './commands/interactive.js';
 import { runOneShot } from './commands/one-shot.js';
 import { runEvalCommand, runEvalMatrixCommand } from './commands/eval.js';
@@ -19,6 +27,7 @@ const program = new Command()
   .name(APP_NAME)
   .version(APP_VERSION)
   .description('Yukt — Autonomous Coding Intelligence')
+  .enablePositionalOptions()
   .argument('[prompt]', 'One-shot prompt to execute')
   .argument('[directory]', 'Project directory to work in')
   .option('--model <model>', 'Model to use (provider/model)')
@@ -26,6 +35,7 @@ const program = new Command()
   .option('--free', 'Use free/local models only')
   .option('--resume [sessionId]', 'Resume a previous session (defaults to most recent)')
   .option('--mode <mode>', 'Execution mode (ask, edit, auto)', 'edit')
+  .option('--max-steps <n>', 'Maximum agent iterations', parseMaxSteps)
   .option('--trust', 'Trust project-level .yukt/config.json in the target directory')
   .option('--sandbox', 'Run execute_command inside an isolated Docker container (fail closed)')
   .option('--debug', 'Enable debug mode')
@@ -54,13 +64,13 @@ program
   .option('--provider <provider>', 'Provider ID to use')
   .option('--free', 'Use free/local models only')
   .option('--sandbox', 'Run execute_command inside an isolated Docker container (fail closed)')
-  .option('--max-steps <n>', 'Maximum agent iterations', (v) => Number.parseInt(v, 10))
+  .option('--max-steps <n>', 'Maximum agent iterations', parseMaxSteps)
   .option('--max-cost <usd>', 'Maximum cost budget in USD', (v) => Number.parseFloat(v))
   .option('--resume [sessionId]', 'Resume a previous session')
   .option('--directory <dir>', 'Workspace directory')
   .option('--debug', 'Enable debug logs')
-  .action(async (task, options) => {
-    await runHeadlessCommand(task, options);
+  .action(async (task, options, cmd) => {
+    await runHeadlessCommand(task, { ...cmd.optsWithGlobals(), ...options });
   });
 
 const policyCmd = program.command('policy').description('Inspect and test .yukt/policy.yaml and ~/.yukt/policy.yaml rules');

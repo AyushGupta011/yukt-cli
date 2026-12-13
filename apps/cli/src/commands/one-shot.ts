@@ -10,6 +10,7 @@ export interface OneShotOptions {
   free?: boolean;
   resume?: string | boolean;
   mode?: string;
+  maxSteps?: number;
   trust?: boolean;
   sandbox?: boolean;
   debug?: boolean;

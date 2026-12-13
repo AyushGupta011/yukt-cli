@@ -89,6 +89,27 @@ export const COMMANDS: Record<string, SlashCommand> = {
     }
   },
 
+  '/budget': {
+    description: 'Show active iteration, tool, token, cost, and time limits',
+    handler: async (_args, context) => {
+      const limits = context.safetyLayer.getBudgetLimits();
+      const usage = context.safetyLayer.getBudgetUsage();
+      const totalTokens = usage.tokens.promptTokens + usage.tokens.completionTokens;
+      const elapsedSec = Math.round(context.safetyLayer.getActiveTimeMs() / 1000);
+      const timeLimitSec =
+        limits.maxTimeMs !== undefined ? `${Math.round(limits.maxTimeMs / 1000)}s` : 'unlimited';
+      const source = context.iterationLimitSource ?? 'default';
+      return [
+        'Active budget & usage:',
+        `  Iterations:  ${usage.agentIterations}/${limits.maxAgentIterations ?? 'unlimited'} (source: ${source})`,
+        `  Tool calls:  ${usage.toolCalls}/${limits.maxToolCalls ?? 'unlimited'}`,
+        `  Tokens:      ${totalTokens}/${limits.maxTokens ?? 'unlimited'} (session)`,
+        `  Cost:        $${usage.costUsd.toFixed(4)}/${limits.maxCostUsd !== undefined ? `$${limits.maxCostUsd.toFixed(4)}` : 'unlimited'} (session)`,
+        `  Wall time:   ${elapsedSec}s/${timeLimitSec} (session active)`,
+      ].join('\n');
+    }
+  },
+
   '/agents': {
     description: 'List agents and their roles',
     handler: async (_args, context) => {
@@ -125,6 +146,14 @@ export const COMMANDS: Record<string, SlashCommand> = {
         ),
       ];
       return lines.join('\n');
+    }
+  },
+
+  '/resume': {
+    description: 'Resume the latest or specified session (e.g. /resume [sessionId])',
+    handler: async (args, context) => {
+      const res = context.resumeSession(args.trim() || undefined);
+      return res.message;
     }
   },
 

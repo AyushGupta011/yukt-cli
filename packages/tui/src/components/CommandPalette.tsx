@@ -10,12 +10,14 @@ export interface CommandOption {
 
 export const COMMANDS: CommandOption[] = [
   { label: '/agents', description: 'List agents and roles', value: '/agents' },
+  { label: '/budget', description: 'Show iteration & budget limits', value: '/budget' },
   { label: '/clear', description: 'Clear context', value: '/clear' },
   { label: '/compact', description: 'Compact session', value: '/compact' },
   { label: '/connect', description: 'Connect provider', value: '/connect' },
   { label: '/diff', description: 'Show session workspace diff', value: '/diff' },
   { label: '/exit', description: 'Exit the app', value: '/exit' },
   { label: '/models', description: 'List available models', value: '/models' },
+  { label: '/resume', description: 'Resume a saved session', value: '/resume' },
 ];
 
 interface CommandPaletteProps {
