@@ -279,4 +279,50 @@ describe('Parallel independent tool calls and system prompt guidance', () => {
     expect(toolMsgs[2]?.content).toContain('ask-content-2');
     expect(toolMsgs[3]?.content).toContain('public-2');
   });
+
+  it('emits tool completion events in call order even when the second parallel read settles first', async () => {
+    harness = createTestRuntime({
+      workspaceFiles: {
+        'slow.txt': 'slow-content',
+      },
+      fakeModel: {
+        responses: [
+          {
+            toolCalls: [
+              { id: 'ordered_1', name: 'read_file', arguments: { path: 'slow.txt' } },
+              { id: 'ordered_2', name: 'read_file', arguments: { path: 'missing.txt' } },
+            ],
+          },
+          { content: 'Finished parallel reads.' },
+        ],
+      },
+    });
+
+    const origExecute = harness.toolGateway.execute.bind(harness.toolGateway);
+    harness.toolGateway.execute = async (name, input, ctx) => {
+      const argPath = String((input as { path?: string })?.path ?? '');
+      if (argPath === 'slow.txt') {
+        await new Promise((r) => setTimeout(r, 35));
+      }
+      return origExecute(name, input, ctx);
+    };
+
+    const started: string[] = [];
+    const finished: string[] = [];
+    harness.eventBus.on('tool.started', (e) => {
+      if (e.toolCallId) started.push(e.toolCallId);
+    });
+    harness.eventBus.on('tool.completed', (e) => {
+      if (e.toolCallId) finished.push(e.toolCallId);
+    });
+    harness.eventBus.on('tool.failed', (e) => {
+      if (e.toolCallId) finished.push(e.toolCallId);
+    });
+
+    const result = await harness.run('Read slow and missing files');
+
+    expect(result.status).toBe('completed');
+    expect(started).toEqual(['ordered_1', 'ordered_2']);
+    expect(finished).toEqual(['ordered_1', 'ordered_2']);
+  });
 });

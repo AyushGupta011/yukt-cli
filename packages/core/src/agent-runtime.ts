@@ -1037,7 +1037,7 @@ export class AgentRuntime {
     call: ToolCall,
     context: AgentContext,
     agentRunId?: string,
-  ): Promise<Message> {
+  ): Promise<{ message: Message; finalize: () => void }> {
     const toolName = call.name;
     const toolArgs = call.arguments || {};
 
@@ -1053,9 +1053,12 @@ export class AgentRuntime {
       const isSafe = context.safety.validateInput(JSON.stringify(toolArgs));
       if (!isSafe.allowed) {
         return {
-          role: 'tool',
-          toolCallId: call.id,
-          content: `Tool execution blocked by safety policy: ${isSafe.reason}`,
+          message: {
+            role: 'tool',
+            toolCallId: call.id,
+            content: `Tool execution blocked by safety policy: ${isSafe.reason}`,
+          },
+          finalize: () => {},
         };
       }
 
@@ -1144,89 +1147,97 @@ export class AgentRuntime {
         resultContent = sanitizedError || safeOutput || 'Tool execution failed.';
       }
 
-      if (['write_file', 'edit_file', 'create_file'].includes(toolName) && result.success) {
-        const argsRecord = toolArgs as Record<string, unknown>;
-        const filePath =
-          (typeof argsRecord.path === 'string' && argsRecord.path) ||
-          (typeof argsRecord.file_path === 'string' && argsRecord.file_path) ||
-          undefined;
-        if (filePath && !context.taskState.filesChanged.includes(filePath)) {
-          context.taskState.filesChanged.push(filePath);
-          context.memory.addFileModified(filePath);
+      const finalize = () => {
+        if (['write_file', 'edit_file', 'create_file'].includes(toolName) && result.success) {
+          const argsRecord = toolArgs as Record<string, unknown>;
+          const filePath =
+            (typeof argsRecord.path === 'string' && argsRecord.path) ||
+            (typeof argsRecord.file_path === 'string' && argsRecord.file_path) ||
+            undefined;
+          if (filePath && !context.taskState.filesChanged.includes(filePath)) {
+            context.taskState.filesChanged.push(filePath);
+            context.memory.addFileModified(filePath);
+          }
         }
-      }
 
-      context.persistence?.recordToolCall({
-        toolCall: call,
-        sessionId: context.sessionId,
-        agentRunId,
-        output: resultContent,
-        success: result.success,
-        durationMs: result.durationMs,
-      });
-      if (result.success) {
-        context.completedToolCalls?.set(call.id, {
-          id: call.id,
+        context.persistence?.recordToolCall({
+          toolCall: call,
           sessionId: context.sessionId,
           agentRunId,
-          toolName,
-          input: JSON.stringify(toolArgs),
           output: resultContent,
-          success: true,
+          success: result.success,
           durationMs: result.durationMs,
-          createdAt: new Date(),
         });
-      }
+        if (result.success) {
+          context.completedToolCalls?.set(call.id, {
+            id: call.id,
+            sessionId: context.sessionId,
+            agentRunId,
+            toolName,
+            input: JSON.stringify(toolArgs),
+            output: resultContent,
+            success: true,
+            durationMs: result.durationMs,
+            createdAt: new Date(),
+          });
+        }
 
-      if (result.success) {
-        this.eventBus.emit({
-          type: 'tool.completed',
-          sessionId: context.sessionId,
-          toolName,
-          toolCallId: call.id,
-          result: { ...result, output: safeOutput, error: sanitizedError },
-          timestamp: new Date(),
-        });
-      } else {
-        this.eventBus.emit({
-          type: 'tool.failed',
-          sessionId: context.sessionId,
-          toolName,
-          toolCallId: call.id,
-          error: sanitizedError || 'Unknown tool error',
-          timestamp: new Date(),
-        });
-      }
+        if (result.success) {
+          this.eventBus.emit({
+            type: 'tool.completed',
+            sessionId: context.sessionId,
+            toolName,
+            toolCallId: call.id,
+            result: { ...result, output: safeOutput, error: sanitizedError },
+            timestamp: new Date(),
+          });
+        } else {
+          this.eventBus.emit({
+            type: 'tool.failed',
+            sessionId: context.sessionId,
+            toolName,
+            toolCallId: call.id,
+            error: sanitizedError || 'Unknown tool error',
+            timestamp: new Date(),
+          });
+        }
+      };
 
       return {
-        role: 'tool',
-        toolCallId: call.id,
-        content: resultContent,
+        message: {
+          role: 'tool',
+          toolCallId: call.id,
+          content: resultContent,
+        },
+        finalize,
       };
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);
       const safeMsg = context.safety.validateOutput(msg);
-      context.persistence?.recordToolCall({
-        toolCall: call,
-        sessionId: context.sessionId,
-        agentRunId,
-        output: `Error: ${safeMsg}`,
-        success: false,
-        durationMs: 0,
-      });
-      this.eventBus.emit({
-        type: 'tool.failed',
-        sessionId: context.sessionId,
-        toolName,
-        toolCallId: call.id,
-        error: safeMsg,
-        timestamp: new Date(),
-      });
-
       return {
-        role: 'tool',
-        toolCallId: call.id,
-        content: `Error: ${safeMsg}`,
+        message: {
+          role: 'tool',
+          toolCallId: call.id,
+          content: `Error: ${safeMsg}`,
+        },
+        finalize: () => {
+          context.persistence?.recordToolCall({
+            toolCall: call,
+            sessionId: context.sessionId,
+            agentRunId,
+            output: `Error: ${safeMsg}`,
+            success: false,
+            durationMs: 0,
+          });
+          this.eventBus.emit({
+            type: 'tool.failed',
+            sessionId: context.sessionId,
+            toolName,
+            toolCallId: call.id,
+            error: safeMsg,
+            timestamp: new Date(),
+          });
+        },
       };
     }
   }
@@ -1279,7 +1290,7 @@ export class AgentRuntime {
           })()
         : idx + 1;
 
-      const batchTasks: Array<Promise<Message>> = [];
+      const batchTasks: Array<Promise<{ message: Message; finalize: () => void }>> = [];
       for (let b = idx; b < batchEnd; b++) {
         const batchCall = toolCalls[b];
         if (!batchCall) continue;
@@ -1288,9 +1299,12 @@ export class AgentRuntime {
         if (existingDone) {
           batchTasks.push(
             Promise.resolve({
-              role: 'tool',
-              toolCallId: batchCall.id,
-              content: existingDone.output ?? '',
+              message: {
+                role: 'tool',
+                toolCallId: batchCall.id,
+                content: existingDone.output ?? '',
+              },
+              finalize: () => {},
             }),
           );
           continue;
@@ -1299,7 +1313,11 @@ export class AgentRuntime {
         const toolBudget = context.safety.checkBeforeToolCall();
         if (!toolBudget.allowed) {
           if (batchTasks.length > 0) {
-            results.push(...(await Promise.all(batchTasks)));
+            const settled = await Promise.all(batchTasks);
+            for (const outcome of settled) {
+              outcome.finalize();
+              results.push(outcome.message);
+            }
           }
           for (let j = b; j < toolCalls.length; j++) {
             const pending = toolCalls[j];
@@ -1332,7 +1350,11 @@ export class AgentRuntime {
       }
 
       if (batchTasks.length > 0) {
-        results.push(...(await Promise.all(batchTasks)));
+        const settled = await Promise.all(batchTasks);
+        for (const outcome of settled) {
+          outcome.finalize();
+          results.push(outcome.message);
+        }
       }
       idx = batchEnd;
     }
