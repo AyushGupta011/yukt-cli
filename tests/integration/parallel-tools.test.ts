@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { SYSTEM_PROMPTS } from '../../packages/core/src/index.js';
-import { AutoPermissionManager } from '../../packages/tools/src/index.js';
+import type { YuktEvent } from '../../packages/shared/src/index.js';
+import { AutoPermissionManager, DefaultPermissionManager } from '../../packages/tools/src/index.js';
 import { createTestRuntime, TestRuntime } from '../helpers/test-runtime.js';
 
 describe('Parallel independent tool calls and system prompt guidance', () => {
@@ -138,5 +139,144 @@ describe('Parallel independent tool calls and system prompt guidance', () => {
     expect(prompt).toContain('todo');
     expect(SYSTEM_PROMPTS.planner.toLowerCase()).toMatch(/batch|parallel/);
     expect(SYSTEM_PROMPTS.coder.toLowerCase()).toContain('todo');
+  });
+
+  it('evaluates policy individually in a parallel batch ([package.json, .env]), preserves order, and counts maxToolCalls accurately', async () => {
+    harness = createTestRuntime({
+      workspaceFiles: {
+        'package.json': '{"name":"sample-app"}\n',
+        '.env': 'API_SECRET=super-secret-do-not-leak\n',
+      },
+      limits: { maxAgentIterations: 5, maxToolCalls: 2 },
+      budgetLimits: { maxAgentIterations: 5, maxToolCalls: 2 },
+      fakeModel: {
+        responses: [
+          {
+            toolCalls: [
+              { id: 'r_pkg', name: 'read_file', arguments: { path: 'package.json' } },
+              { id: 'r_env', name: 'read_file', arguments: { path: '.env' } },
+            ],
+          },
+          { content: 'Handled mixed policy batch safely.' },
+        ],
+      },
+    });
+
+    const policyEvents: Array<{ toolName: string; decision: string }> = [];
+    harness.eventBus.on('policy.decision', (e: Extract<YuktEvent, { type: 'policy.decision' }>) => {
+      policyEvents.push({ toolName: e.toolName, decision: e.decision });
+    });
+
+    const result = await harness.run('Read package.json and .env');
+
+    expect(result.status).toBe('completed');
+    expect(result.toolCalls).toBe(2);
+    expect(harness.safety.getBudgetUsage().toolCalls).toBe(2);
+    expect(policyEvents).toEqual([
+      { toolName: 'read_file', decision: 'allow' },
+      { toolName: 'read_file', decision: 'deny' },
+    ]);
+
+    const secondReqMessages = harness.fakeModel.recordedRequests[1]?.messages ?? [];
+    const toolMsgs = secondReqMessages.filter((m) => m.role === 'tool');
+    expect(toolMsgs.map((m) => m.toolCallId)).toEqual(['r_pkg', 'r_env']);
+    expect(toolMsgs[0]?.content).toContain('sample-app');
+    expect(toolMsgs[1]?.content).toContain('blocked by policy');
+    expect(toolMsgs[1]?.content).not.toContain('super-secret-do-not-leak');
+  });
+
+  it('never runs read-only calls whose policy decision is ask in parallel with other calls', async () => {
+    let promptInFlight = 0;
+    let maxPromptInFlight = 0;
+    const promptOrder: string[] = [];
+
+    const permissions = new DefaultPermissionManager(
+      async (_tool, input) => {
+        const argPath = String((input as { path?: string }).path ?? '');
+        promptInFlight += 1;
+        maxPromptInFlight = Math.max(maxPromptInFlight, promptInFlight);
+        promptOrder.push(`start:${argPath}`);
+        await new Promise((r) => setTimeout(r, 30));
+        promptOrder.push(`end:${argPath}`);
+        promptInFlight -= 1;
+        return 'allow';
+      },
+      'ask',
+      'edit',
+    );
+
+    harness = createTestRuntime({
+      permissions,
+      workspaceFiles: {
+        '.yukt/policy.yaml': [
+          'rules:',
+          '  - tool: read_file',
+          '    path: "ask-*.txt"',
+          '    action: ask',
+          '    reason: Prompt before reading sensitive notes',
+        ].join('\n'),
+        'ok-1.txt': 'public-1',
+        'ask-1.txt': 'ask-content-1',
+        'ask-2.txt': 'ask-content-2',
+        'ok-2.txt': 'public-2',
+      },
+      fakeModel: {
+        responses: [
+          {
+            toolCalls: [
+              { id: 'c_ok1', name: 'read_file', arguments: { path: 'ok-1.txt' } },
+              { id: 'c_ask1', name: 'read_file', arguments: { path: 'ask-1.txt' } },
+              { id: 'c_ask2', name: 'read_file', arguments: { path: 'ask-2.txt' } },
+              { id: 'c_ok2', name: 'read_file', arguments: { path: 'ok-2.txt' } },
+            ],
+          },
+          { content: 'All four reads done safely.' },
+        ],
+      },
+    });
+
+    let gatewayInFlight = 0;
+    let inFlightAtAskPrompt = 0;
+    harness.policyEngine.addRule({
+      tool: 'read_file',
+      pattern: 'ask-*.txt',
+      path: 'ask-*.txt',
+      decision: 'ask',
+      reason: 'Prompt before reading ask-* files',
+    });
+    const origExecute = harness.toolGateway.execute.bind(harness.toolGateway);
+    harness.toolGateway.execute = async (name, input, ctx) => {
+      gatewayInFlight += 1;
+      const argPath = String((input as { path?: string })?.path ?? '');
+      if (argPath.startsWith('ask-')) {
+        inFlightAtAskPrompt = Math.max(inFlightAtAskPrompt, gatewayInFlight);
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      try {
+        return await origExecute(name, input, ctx);
+      } finally {
+        gatewayInFlight -= 1;
+      }
+    };
+
+    const result = await harness.run('Read ok and ask files');
+
+    expect(result.status).toBe('completed');
+    expect(maxPromptInFlight).toBe(1);
+    expect(inFlightAtAskPrompt).toBe(1);
+    expect(promptOrder).toEqual([
+      'start:ask-1.txt',
+      'end:ask-1.txt',
+      'start:ask-2.txt',
+      'end:ask-2.txt',
+    ]);
+
+    const secondReqMessages = harness.fakeModel.recordedRequests[1]?.messages ?? [];
+    const toolMsgs = secondReqMessages.filter((m) => m.role === 'tool');
+    expect(toolMsgs.map((m) => m.toolCallId)).toEqual(['c_ok1', 'c_ask1', 'c_ask2', 'c_ok2']);
+    expect(toolMsgs[0]?.content).toContain('public-1');
+    expect(toolMsgs[1]?.content).toContain('ask-content-1');
+    expect(toolMsgs[2]?.content).toContain('ask-content-2');
+    expect(toolMsgs[3]?.content).toContain('public-2');
   });
 });

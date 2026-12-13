@@ -131,6 +131,28 @@ export class ToolGateway {
     return Array.from(this.tools.values());
   }
 
+  evaluateDecision(
+    toolName: string,
+    input: unknown,
+    context: Pick<ToolContext, 'workspaceDir' | 'injectionTainted' | 'permissions'>,
+  ): PolicyDecision {
+    const tool = this.tools.get(toolName);
+    if (!tool) return 'deny';
+    try {
+      const parsedInput = tool.inputSchema.parse(input);
+      const tainted = Boolean(context.injectionTainted || context.permissions.isInjectionTainted?.());
+      return this.policyEngine.evaluateToolPolicy({
+        toolName: tool.name,
+        toolObj: tool,
+        input: parsedInput,
+        workspaceDir: context.workspaceDir,
+        injectionTainted: tainted,
+      }).decision;
+    } catch {
+      return 'deny';
+    }
+  }
+
   private finalizeResult(
     result: ToolResult,
     maxOutputBytes?: number,

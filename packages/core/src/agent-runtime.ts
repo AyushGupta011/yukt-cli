@@ -1258,13 +1258,21 @@ export class AgentRuntime {
         return results;
       }
 
-      // Group contiguous independent read-only calls into a single parallel batch
-      const batchEnd = PARALLEL_SAFE_TOOLS.has(call.name)
+      const canRunInParallel = (tc: ToolCall): boolean =>
+        PARALLEL_SAFE_TOOLS.has(tc.name) &&
+        this.toolGateway.evaluateDecision(tc.name, tc.arguments || {}, {
+          workspaceDir: context.workspace,
+          injectionTainted: context.injectionTainted,
+          permissions: context.permissions,
+        }) !== 'ask';
+
+      // Group contiguous independent read-only calls whose policy decision is not 'ask'
+      const batchEnd = canRunInParallel(call)
         ? (() => {
             let end = idx + 1;
             while (end < toolCalls.length) {
               const next = toolCalls[end];
-              if (!next || !PARALLEL_SAFE_TOOLS.has(next.name)) break;
+              if (!next || !canRunInParallel(next)) break;
               end += 1;
             }
             return end;
