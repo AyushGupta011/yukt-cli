@@ -138,16 +138,44 @@ describe('Budget defaults (40/25), --max-steps, user-only limits, StatusBar & /b
     }
   });
 
-  it('prints effective budget limits in /budget slash command', async () => {
+  it('prints effective budget limits and source ("default", "user config", "--max-steps") in /budget slash command', async () => {
     const { configDir, workspaceDir } = makeTempPair();
-    const app = await bootstrap({ directory: workspaceDir, configDir });
+
+    // 1. Default source (40 interactive / 25 headless)
+    const defaultApp = await bootstrap({ directory: workspaceDir, configDir });
     try {
-      const output = await handleCommand('/budget', app);
+      const output = await handleCommand('/budget', defaultApp);
       expect(output).toContain('0/40');
       expect(output).toContain('0/100');
+      expect(output).toContain('source: default');
       expect(output?.toLowerCase()).toContain('iterations');
     } finally {
-      await app.shutdown();
+      await defaultApp.shutdown();
+    }
+
+    // 2. User config source
+    fs.writeFileSync(
+      path.join(configDir, 'config.json'),
+      JSON.stringify({ configVersion: 1, limits: { maxAgentIterations: 33 } }),
+      'utf8',
+    );
+    const userCfgApp = await bootstrap({ directory: workspaceDir, configDir });
+    try {
+      const output = await handleCommand('/budget', userCfgApp);
+      expect(output).toContain('0/33');
+      expect(output).toContain('source: user config');
+    } finally {
+      await userCfgApp.shutdown();
+    }
+
+    // 3. --max-steps overrides user config
+    const flagApp = await bootstrap({ directory: workspaceDir, configDir, maxSteps: 12 });
+    try {
+      const output = await handleCommand('/budget', flagApp);
+      expect(output).toContain('0/12');
+      expect(output).toContain('source: --max-steps');
+    } finally {
+      await flagApp.shutdown();
     }
   });
 

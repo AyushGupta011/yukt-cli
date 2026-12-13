@@ -125,6 +125,8 @@ export function createTtyTrustPrompt(
   };
 }
 
+export type IterationLimitSource = 'default' | 'user config' | '--max-steps';
+
 export interface AppContext {
   directory: string;
   sessionId: string;
@@ -132,6 +134,7 @@ export interface AppContext {
   initialMessages: Message[];
   initialTodos: TodoItem[];
   tracePath: string;
+  iterationLimitSource: IterationLimitSource;
   options: BootstrapOptions;
   logger: AgentLogger;
   // Core services
@@ -283,6 +286,12 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
   });
   const baseLimits = projectConfig.limits;
   const userMaxAgentIterations = configManager.getLimits().maxAgentIterations;
+  const iterationLimitSource: IterationLimitSource =
+    options.maxSteps !== undefined
+      ? '--max-steps'
+      : userMaxAgentIterations !== undefined
+        ? 'user config'
+        : 'default';
   const effectiveMaxAgentIterations =
     options.maxSteps ??
     userMaxAgentIterations ??
@@ -856,6 +865,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     initialMessages: [...conversationMessages],
     initialTodos: [...sessionTodos],
     tracePath: traceLogger.getTracePath(),
+    iterationLimitSource,
     options,
     logger,
     configManager,

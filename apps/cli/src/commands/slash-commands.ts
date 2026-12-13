@@ -98,13 +98,14 @@ export const COMMANDS: Record<string, SlashCommand> = {
       const elapsedSec = Math.round(context.safetyLayer.getActiveTimeMs() / 1000);
       const timeLimitSec =
         limits.maxTimeMs !== undefined ? `${Math.round(limits.maxTimeMs / 1000)}s` : 'unlimited';
+      const source = context.iterationLimitSource ?? 'default';
       return [
         'Active budget & usage:',
-        `  Iterations:  ${usage.agentIterations}/${limits.maxAgentIterations ?? 'unlimited'} (defaults: 40 interactive, 25 headless; user config / --max-steps overrides)`,
+        `  Iterations:  ${usage.agentIterations}/${limits.maxAgentIterations ?? 'unlimited'} (source: ${source})`,
         `  Tool calls:  ${usage.toolCalls}/${limits.maxToolCalls ?? 'unlimited'}`,
         `  Tokens:      ${totalTokens}/${limits.maxTokens ?? 'unlimited'} (session)`,
         `  Cost:        $${usage.costUsd.toFixed(4)}/${limits.maxCostUsd !== undefined ? `$${limits.maxCostUsd.toFixed(4)}` : 'unlimited'} (session)`,
-        `  Wall time:   ${elapsedSec}s/${timeLimitSec} (session)`,
+        `  Wall time:   ${elapsedSec}s/${timeLimitSec} (session active)`,
       ].join('\n');
     }
   },
