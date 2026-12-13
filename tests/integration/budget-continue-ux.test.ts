@@ -293,20 +293,28 @@ describe('Interactive iteration-limit UX, continuation, checkpoint resume, and s
     const app = await bootstrap({
       directory: workspaceDir,
       configDir,
-      maxSteps: 10,
-      maxCost: 0.05, // Each FakeModel call uses 20 tokens -> $0.02 per call; 3 calls across 2 tasks = $0.06 > $0.05
+      maxSteps: 2,
+      maxCost: 0.05, // Each FakeModel call uses 20 tokens -> $0.02 per call; 3+ calls across 2 tasks > $0.05
     });
 
     try {
       const fake = new FakeModel({
         responses: [
-          { content: 'Task 1 done (cost $0.02)' },
+          {
+            toolCalls: [{ id: 'tc_t1', name: 'read_file', arguments: { path: 'notes.txt' } }],
+          },
+          { content: 'Task 1 done (cost $0.04 across 2/2 iterations)' },
           {
             toolCalls: [{ id: 'tc_cost', name: 'read_file', arguments: { path: 'notes.txt' } }],
           },
-          { content: 'Task 2 call 2 pushes cumulative cost to $0.06 > $0.05' },
+          { content: 'Task 2 exceeds session cap.' },
         ],
       });
+      const origStream = fake.stream.bind(fake);
+      fake.stream = async function* (req) {
+        await new Promise((r) => setTimeout(r, 15));
+        yield* origStream(req);
+      };
       app.providerRegistry.register(fake);
       await app.modelRegistry.refreshFromProviders(app.providerRegistry);
       app.options.provider = fake.id;
@@ -314,19 +322,32 @@ describe('Interactive iteration-limit UX, continuation, checkpoint resume, and s
 
       const supervisor = app.agents.get('supervisor')!;
 
-      // Task 1: $0.02 <= $0.05 -> completes
+      // Task 1: uses 2 iterations ($0.04 <= $0.05) -> completes
       const ctx1 = await app.createAgentContext('Task 1', new AbortController().signal, () => {});
       const promptSpy = vi.fn(async () => true);
       ctx1.onIterationLimitReached = promptSpy;
       const res1 = await supervisor.execute(ctx1);
       expect(res1.status).toBe('completed');
+      expect(app.safetyLayer.getBudgetUsage().agentIterations).toBe(2);
+      expect(app.safetyLayer.getBudgetUsage().toolCalls).toBe(1);
+      const costAfterTask1 = app.safetyLayer.getBudgetUsage().costUsd;
+      const activeTimeAfterTask1 = app.safetyLayer.getActiveTimeMs();
+      expect(costAfterTask1).toBeCloseTo(0.04, 6);
+      expect(activeTimeAfterTask1).toBeGreaterThan(0);
 
-      // Task 2: resets iterations/tools only; cumulative cost $0.02 -> $0.04 -> $0.06 > $0.05
+      // Task 2: resets per-task iterations & tool calls to 0, while cumulative cost & active time do NOT reset
       const ctx2 = await app.createAgentContext('Task 2', new AbortController().signal, () => {});
+      expect(app.safetyLayer.getBudgetUsage().agentIterations).toBe(0);
+      expect(app.safetyLayer.getBudgetUsage().toolCalls).toBe(0);
+      expect(app.safetyLayer.getBudgetUsage().costUsd).toBeCloseTo(costAfterTask1, 6);
+      expect(app.safetyLayer.getActiveTimeMs()).toBe(activeTimeAfterTask1);
+
       ctx2.onIterationLimitReached = promptSpy;
       const res2 = await supervisor.execute(ctx2);
       expect(res2.status).toBe('budget_exceeded');
       expect(res2.budgetExceeded?.reason).toBe('cost');
+      expect(app.safetyLayer.getBudgetUsage().costUsd).toBeGreaterThan(0.05);
+      expect(app.safetyLayer.getActiveTimeMs()).toBeGreaterThan(activeTimeAfterTask1);
       // Continuation prompt must NEVER be invoked for cost cap
       expect(promptSpy).not.toHaveBeenCalled();
     } finally {
