@@ -1,6 +1,6 @@
 import path from 'path';
 import { SupervisorAgent } from '@yukt/agents';
-import { AgentStatus, TokenUsage } from '@yukt/shared';
+import { AgentStatus, BudgetExceededReason, TokenUsage } from '@yukt/shared';
 import { bootstrap } from '../bootstrap/index.js';
 
 export interface HeadlessRunOptions {
@@ -22,6 +22,10 @@ export interface HeadlessRunOptions {
 
 export interface HeadlessRunResult {
   status: AgentStatus;
+  reason?: BudgetExceededReason;
+  used?: number;
+  limit?: number;
+  resumeSessionId?: string;
   finalMessage: string;
   steps: number;
   tokens: TokenUsage;
@@ -119,8 +123,17 @@ export async function executeHeadlessRun(
     const effectiveStatus: AgentStatus =
       controller.signal.aborted && runResult.status !== 'cancelled' ? 'cancelled' : runResult.status;
 
+    const budgetDetails = runResult.budgetExceeded;
     const payload: HeadlessRunResult = {
       status: effectiveStatus,
+      ...(effectiveStatus === 'budget_exceeded'
+        ? {
+            reason: budgetDetails?.reason ?? 'budget',
+            used: budgetDetails?.used ?? (runResult.steps ?? 0),
+            limit: budgetDetails?.limit,
+            resumeSessionId: app.sessionId,
+          }
+        : {}),
       finalMessage,
       steps: runResult.steps ?? 0,
       tokens: runResult.tokensUsed,

@@ -27,6 +27,7 @@ const program = new Command()
   .name(APP_NAME)
   .version(APP_VERSION)
   .description('Yukt — Autonomous Coding Intelligence')
+  .enablePositionalOptions()
   .argument('[prompt]', 'One-shot prompt to execute')
   .argument('[directory]', 'Project directory to work in')
   .option('--model <model>', 'Model to use (provider/model)')
@@ -68,8 +69,8 @@ program
   .option('--resume [sessionId]', 'Resume a previous session')
   .option('--directory <dir>', 'Workspace directory')
   .option('--debug', 'Enable debug logs')
-  .action(async (task, options) => {
-    await runHeadlessCommand(task, options);
+  .action(async (task, options, cmd) => {
+    await runHeadlessCommand(task, { ...cmd.optsWithGlobals(), ...options });
   });
 
 const policyCmd = program.command('policy').description('Inspect and test .yukt/policy.yaml and ~/.yukt/policy.yaml rules');
