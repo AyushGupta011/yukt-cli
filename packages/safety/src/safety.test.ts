@@ -114,6 +114,62 @@ describe('BudgetEnforcer', () => {
     expect(result.exceeded).toBe(true);
     expect(result.message).toContain('Cost budget exceeded');
   });
+
+  it('stops before exceeding iteration or tool limits and distinguishes counters', () => {
+    const enforcer = new BudgetEnforcer({
+      maxAgentIterations: 3,
+      maxToolCalls: 2,
+    });
+
+    for (let i = 0; i < 3; i++) {
+      expect(enforcer.checkBeforeIteration().exceeded).toBe(false);
+      enforcer.recordAgentIteration();
+    }
+    const iterStop = enforcer.checkBeforeIteration();
+    expect(iterStop.exceeded).toBe(true);
+    expect(iterStop.limitName).toBe('maxAgentIterations');
+    expect(iterStop.actual).toBe(3);
+    expect(iterStop.limit).toBe(3);
+    expect(iterStop.message).toContain('3/3');
+    expect(iterStop.message?.toLowerCase()).toContain('iteration');
+
+    // Tool counter stayed 0 and independent until tool calls are recorded
+    expect(enforcer.getUsage().toolCalls).toBe(0);
+    expect(enforcer.checkBeforeToolCall().exceeded).toBe(false);
+    enforcer.recordToolCall();
+    expect(enforcer.checkBeforeToolCall().exceeded).toBe(false);
+    enforcer.recordToolCall();
+    const toolStop = enforcer.checkBeforeToolCall();
+    expect(toolStop.exceeded).toBe(true);
+    expect(toolStop.limitName).toBe('maxToolCalls');
+    expect(toolStop.actual).toBe(2);
+    expect(toolStop.limit).toBe(2);
+    expect(toolStop.message).toContain('2/2');
+    expect(toolStop.message?.toLowerCase()).toContain('tool call');
+  });
+
+  it('extendAgentIterations extends only maxAgentIterations and preserves cost/time caps', () => {
+    const enforcer = new BudgetEnforcer({
+      maxAgentIterations: 3,
+      maxCostUsd: 0.5,
+      maxTimeMs: 1000,
+    });
+    for (let i = 0; i < 3; i++) {
+      enforcer.recordAgentIteration();
+    }
+    expect(enforcer.checkBeforeIteration().exceeded).toBe(true);
+
+    const newLimit = enforcer.extendAgentIterations(20);
+    expect(newLimit).toBe(23);
+    expect(enforcer.checkBeforeIteration().exceeded).toBe(false);
+    expect(enforcer.getLimits().maxCostUsd).toBe(0.5);
+    expect(enforcer.getLimits().maxTimeMs).toBe(1000);
+
+    enforcer.recordCost(0.6);
+    const costStop = enforcer.checkBeforeIteration();
+    expect(costStop.exceeded).toBe(true);
+    expect(costStop.limitName).toBe('maxCostUsd');
+  });
 });
 
 describe('SafetyLayer', () => {

@@ -9,7 +9,32 @@ import {
   runWithRetryObserver,
 } from '@yukt/models';
 import { compactMessages, CompactResult, countMessagesTokens, countTokens } from '@yukt/context';
-import { BudgetExceededError, CancellationError, Message, AgentResult, ToolCall } from '@yukt/shared';
+import {
+  BudgetExceededDetails,
+  BudgetExceededError,
+  BudgetExceededReason,
+  CancellationError,
+  Message,
+  AgentResult,
+  ToolCall,
+} from '@yukt/shared';
+
+function limitNameToReason(limitName: string): BudgetExceededReason {
+  switch (limitName) {
+    case 'maxAgentIterations':
+      return 'iterations';
+    case 'maxToolCalls':
+      return 'tool_calls';
+    case 'maxCostUsd':
+      return 'cost';
+    case 'maxTimeMs':
+      return 'time';
+    case 'maxTokens':
+      return 'tokens';
+    default:
+      return 'budget';
+  }
+}
 import { AgentContext, Agent, EventBus } from './types.js';
 import { zodSchemaToJsonSchema } from './schema-utils.js';
 
@@ -224,15 +249,13 @@ export class AgentRuntime {
           throw new CancellationError('Agent execution aborted');
         }
 
-        steps += 1;
-
-        // Record iteration and enforce step/token/time/cost budget
-        context.safety.recordAgentIteration();
-        const budgetOk = context.safety.checkBudget();
+        // Enforce iteration & session caps BEFORE starting the iteration (prevents N+1 overshoot)
+        const budgetOk = context.safety.checkBeforeIteration();
         if (!budgetOk.allowed) {
           this.eventBus.emit({
             type: 'budget.event',
             sessionId: context.sessionId,
+            limitName: budgetOk.limitName,
             exceeded: true,
             message: budgetOk.reason || 'Budget exceeded',
             costUsd: totalCostUsd,
@@ -241,11 +264,14 @@ export class AgentRuntime {
           });
           throw new BudgetExceededError(
             budgetOk.reason || 'Budget exceeded',
-            'budget',
-            0,
-            0,
+            budgetOk.limitName || 'budget',
+            budgetOk.limit ?? 0,
+            budgetOk.actual ?? 0,
           );
         }
+
+        steps += 1;
+        context.safety.recordAgentIteration();
 
         const compacted = await compactAgentContext(context, this.eventBus, false);
         if (compacted.compacted) {
@@ -441,7 +467,7 @@ export class AgentRuntime {
           });
         }
 
-        const budgetAfterModel = context.safety.checkBudget();
+        const budgetAfterModel = context.safety.checkSessionCaps();
         if (!budgetAfterModel.allowed) {
           if (response.toolCalls && response.toolCalls.length > 0) {
             for (const tc of response.toolCalls) {
@@ -456,6 +482,7 @@ export class AgentRuntime {
           this.eventBus.emit({
             type: 'budget.event',
             sessionId: context.sessionId,
+            limitName: budgetAfterModel.limitName,
             exceeded: true,
             message: budgetAfterModel.reason || 'Budget exceeded',
             costUsd: totalCostUsd,
@@ -464,9 +491,9 @@ export class AgentRuntime {
           });
           throw new BudgetExceededError(
             budgetAfterModel.reason || 'Budget exceeded',
-            'budget',
-            0,
-            0,
+            budgetAfterModel.limitName || 'budget',
+            budgetAfterModel.limit ?? 0,
+            budgetAfterModel.actual ?? 0,
           );
         }
 
@@ -552,6 +579,15 @@ export class AgentRuntime {
       const isBudget = error instanceof BudgetExceededError || errObj?.name === 'BudgetExceededError';
       const safeError = context.safety.validateOutput(errMsg);
       const status = isCancelled ? 'cancelled' : isBudget ? 'budget_exceeded' : 'failed';
+      const budgetExceeded: BudgetExceededDetails | undefined =
+        isBudget && error instanceof BudgetExceededError
+          ? {
+              reason: limitNameToReason(error.limitName),
+              limitName: error.limitName,
+              used: error.actual,
+              limit: error.limit,
+            }
+          : undefined;
       const costKnown = !hasUnknownCost && (hasKnownCost || totalInputTokens + totalOutputTokens === 0);
       const finalCostUsd = hasKnownCost ? totalCostUsd : costKnown ? 0 : null;
       const durationMs = Date.now() - startTime;
@@ -572,6 +608,7 @@ export class AgentRuntime {
         costUsd: finalCostUsd,
         costKnown,
         durationMs,
+        ...(budgetExceeded ? { budgetExceeded } : {}),
       };
 
       this.checkpointSession(context);
@@ -806,8 +843,7 @@ export class AgentRuntime {
         continue;
       }
 
-      context.safety.recordToolCall();
-      const toolBudget = context.safety.checkBudget();
+      const toolBudget = context.safety.checkBeforeToolCall();
       if (!toolBudget.allowed) {
         for (let j = idx; j < toolCalls.length; j++) {
           const pending = toolCalls[j];
@@ -822,18 +858,19 @@ export class AgentRuntime {
         this.eventBus.emit({
           type: 'budget.event',
           sessionId: context.sessionId,
-          limitName: 'maxToolCalls',
+          limitName: toolBudget.limitName || 'maxToolCalls',
           exceeded: true,
           message: toolBudget.reason || 'Tool call budget exceeded',
           timestamp: new Date(),
         });
         throw new BudgetExceededError(
           toolBudget.reason || 'Tool call budget exceeded',
-          'maxToolCalls',
-          0,
-          0,
+          toolBudget.limitName || 'maxToolCalls',
+          toolBudget.limit ?? 0,
+          toolBudget.actual ?? 0,
         );
       }
+      context.safety.recordToolCall();
 
       const toolName = call.name;
       const toolArgs = call.arguments || {};

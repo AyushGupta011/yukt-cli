@@ -1,5 +1,12 @@
 export interface AgentInfo { id: string; name: string; description: string; }
 export type AgentStatus = 'idle' | 'running' | 'completed' | 'failed' | 'cancelled' | 'budget_exceeded';
+export type BudgetExceededReason = 'iterations' | 'tool_calls' | 'cost' | 'time' | 'tokens' | 'budget';
+export interface BudgetExceededDetails {
+  reason: BudgetExceededReason;
+  limitName: string;
+  used: number;
+  limit: number;
+}
 export interface AgentResult {
   agentId: string;
   status: AgentStatus;
@@ -12,6 +19,7 @@ export interface AgentResult {
   costKnown?: boolean;
   durationMs: number;
   error?: string;
+  budgetExceeded?: BudgetExceededDetails;
 }
 
 export interface TokenUsage { inputTokens: number; outputTokens: number; totalTokens: number; }
