@@ -55,7 +55,14 @@ import {
   compactAgentContext,
 } from '@yukt/core';
 import { createAgents } from '@yukt/agents';
-import { createLogger, EventBus, Message, TodoItem } from '@yukt/shared';
+import {
+  createLogger,
+  DEFAULT_HEADLESS_MAX_ITERATIONS,
+  DEFAULT_INTERACTIVE_MAX_ITERATIONS,
+  EventBus,
+  Message,
+  TodoItem,
+} from '@yukt/shared';
 import type { ExecutionMode } from '@yukt/shared';
 
 export interface BootstrapOptions {
@@ -273,9 +280,14 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     trusted: projectTrusted,
   });
   const baseLimits = projectConfig.limits;
+  const userMaxAgentIterations = configManager.getLimits().maxAgentIterations;
+  const effectiveMaxAgentIterations =
+    options.maxSteps ??
+    userMaxAgentIterations ??
+    (options.headless ? DEFAULT_HEADLESS_MAX_ITERATIONS : DEFAULT_INTERACTIVE_MAX_ITERATIONS);
   const limits = {
     ...baseLimits,
-    ...(options.maxSteps !== undefined ? { maxAgentIterations: options.maxSteps } : {}),
+    maxAgentIterations: effectiveMaxAgentIterations,
     ...(options.maxCost !== undefined ? { maxCostUsd: options.maxCost } : {}),
   };
   const mode = (

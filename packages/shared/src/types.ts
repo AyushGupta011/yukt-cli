@@ -59,7 +59,20 @@ export type YuktEvent =
   | { type: 'tool.completed'; sessionId: string; toolName: string; toolCallId?: string; result: ToolResult; timestamp: Date }
   | { type: 'tool.failed'; sessionId: string; toolName: string; toolCallId?: string; error: string; timestamp: Date }
   | { type: 'policy.decision'; sessionId: string; toolName: string; decision: 'allow' | 'ask' | 'deny' | 'block'; reason?: string; timestamp: Date }
-  | { type: 'budget.event'; sessionId: string; limitName?: string; exceeded: boolean; message: string; costUsd?: number; tokensUsed?: number; timestamp: Date }
+  | {
+      type: 'budget.event';
+      sessionId: string;
+      limitName?: string;
+      exceeded: boolean;
+      message: string;
+      costUsd?: number;
+      tokensUsed?: number;
+      iterationsUsed?: number;
+      iterationsLimit?: number;
+      toolCallsUsed?: number;
+      toolCallsLimit?: number;
+      timestamp: Date;
+    }
   | { type: 'security.injection_detected'; sessionId: string; toolName: string; source: string; patterns: string[]; timestamp: Date }
   | { type: 'todo.updated'; sessionId: string; todos: TodoItem[]; timestamp: Date }
   | { type: 'permission.requested'; sessionId: string; toolName: string; action: string; timestamp: Date }

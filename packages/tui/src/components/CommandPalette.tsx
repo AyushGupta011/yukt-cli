@@ -10,6 +10,7 @@ export interface CommandOption {
 
 export const COMMANDS: CommandOption[] = [
   { label: '/agents', description: 'List agents and roles', value: '/agents' },
+  { label: '/budget', description: 'Show iteration & budget limits', value: '/budget' },
   { label: '/clear', description: 'Clear context', value: '/clear' },
   { label: '/compact', description: 'Compact session', value: '/compact' },
   { label: '/connect', description: 'Connect provider', value: '/connect' },

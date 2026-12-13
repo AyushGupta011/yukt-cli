@@ -89,6 +89,26 @@ export const COMMANDS: Record<string, SlashCommand> = {
     }
   },
 
+  '/budget': {
+    description: 'Show active iteration, tool, token, cost, and time limits',
+    handler: async (_args, context) => {
+      const limits = context.safetyLayer.getBudgetLimits();
+      const usage = context.safetyLayer.getBudgetUsage();
+      const totalTokens = usage.tokens.promptTokens + usage.tokens.completionTokens;
+      const elapsedSec = Math.round((Date.now() - usage.startTime) / 1000);
+      const timeLimitSec =
+        limits.maxTimeMs !== undefined ? `${Math.round(limits.maxTimeMs / 1000)}s` : 'unlimited';
+      return [
+        'Active budget & usage:',
+        `  Iterations:  ${usage.agentIterations}/${limits.maxAgentIterations ?? 'unlimited'} (defaults: 40 interactive, 25 headless; user config / --max-steps overrides)`,
+        `  Tool calls:  ${usage.toolCalls}/${limits.maxToolCalls ?? 'unlimited'}`,
+        `  Tokens:      ${totalTokens}/${limits.maxTokens ?? 'unlimited'} (session)`,
+        `  Cost:        $${usage.costUsd.toFixed(4)}/${limits.maxCostUsd !== undefined ? `$${limits.maxCostUsd.toFixed(4)}` : 'unlimited'} (session)`,
+        `  Wall time:   ${elapsedSec}s/${timeLimitSec} (session)`,
+      ].join('\n');
+    }
+  },
+
   '/agents': {
     description: 'List agents and their roles',
     handler: async (_args, context) => {

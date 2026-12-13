@@ -14,6 +14,8 @@ interface StatusBarProps {
   maxContextTokens?: number;
   elapsedTime: string;
   toolCalls: number;
+  iterationsUsed?: number;
+  iterationsLimit?: number;
   isProcessing?: boolean;
 }
 
@@ -41,6 +43,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   maxContextTokens = 50000,
   elapsedTime,
   toolCalls,
+  iterationsUsed = 0,
+  iterationsLimit,
   model,
   mode = 'edit',
   isProcessing,
@@ -52,6 +56,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const ctxPct =
     maxContextTokens > 0 ? Math.min(100, Math.round((contextTokens / maxContextTokens) * 100)) : 0;
   const ctxMeter = `ctx ${formatCompactCount(contextTokens)}/${formatCompactCount(maxContextTokens)} (${ctxPct}%)`;
+  const iterMeter = iterationsLimit !== undefined ? `iter ${iterationsUsed}/${iterationsLimit}` : undefined;
+  const iterAtOrNearLimit =
+    iterationsLimit !== undefined && iterationsLimit > 0 && iterationsUsed >= iterationsLimit;
 
   return (
     <Box
@@ -85,6 +92,14 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         <Text color={theme.colors.textDim}>{theme.icons.dot}</Text>
         <Text color={theme.colors.textDim}>{elapsedTime}</Text>
         <Text color={theme.colors.textDim}>{theme.icons.dot}</Text>
+        {iterMeter && (
+          <>
+            <Text color={iterAtOrNearLimit ? theme.colors.warning : theme.colors.textDim}>
+              {iterMeter}
+            </Text>
+            <Text color={theme.colors.textDim}>{theme.icons.dot}</Text>
+          </>
+        )}
         <Text color={theme.colors.textDim}>{toolCalls} calls</Text>
         <Text bold color={theme.colors.text}>
           ctrl+p

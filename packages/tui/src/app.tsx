@@ -32,6 +32,8 @@ export interface AppState {
   maxContextTokens: number;
   elapsedMs: number;
   toolCallCount: number;
+  iterationsUsed: number;
+  iterationsLimit?: number;
 }
 
 export interface AppController {
@@ -54,6 +56,7 @@ export interface AppController {
   setMode: (mode: string) => void;
   setContextMeter: (tokens: number, maxTokens: number) => void;
   incrementToolCalls: () => void;
+  updateIterationBudget: (used: number, limit?: number) => void;
   setAvailableModels: (models: { label: string; value: string }[]) => void;
   setActiveModel: (model: string) => void;
 }
@@ -69,6 +72,7 @@ export interface AppProps {
   workspaceName: string;
   startTime?: Date;
   maxContextTokens?: number;
+  maxIterations?: number;
   availableModels?: { label: string; value: string }[];
 }
 
@@ -85,6 +89,7 @@ export const App: React.FC<AppProps> = ({
   workspaceName,
   startTime = new Date(),
   maxContextTokens = 50000,
+  maxIterations,
   availableModels = [],
 }) => {
   const [activeModel, setActiveModel] = useState<string>(model);
@@ -118,6 +123,8 @@ export const App: React.FC<AppProps> = ({
     maxContextTokens,
     elapsedMs: 0,
     toolCallCount: 0,
+    iterationsUsed: 0,
+    iterationsLimit: maxIterations,
     ...initialState,
   });
 
@@ -226,6 +233,14 @@ export const App: React.FC<AppProps> = ({
 
     incrementToolCalls: useCallback(() => {
       setState(s => ({ ...s, toolCallCount: s.toolCallCount + 1 }));
+    }, []),
+
+    updateIterationBudget: useCallback((used, limit) => {
+      setState(s => ({
+        ...s,
+        iterationsUsed: used,
+        ...(limit !== undefined ? { iterationsLimit: limit } : {}),
+      }));
     }, []),
 
     setAvailableModels: useCallback((nextModels) => {
@@ -422,6 +437,8 @@ export const App: React.FC<AppProps> = ({
               maxContextTokens={state.maxContextTokens}
               elapsedTime={elapsedStr}
               toolCalls={state.toolCallCount}
+              iterationsUsed={state.iterationsUsed}
+              iterationsLimit={state.iterationsLimit}
               model={activeModel}
               workspaceName={workspaceName || 'yukt'}
               isProcessing={state.isProcessing}

@@ -91,11 +91,17 @@ export class ConfigManager {
       try {
         const raw = await fs.readJson(projectConfigPath);
         const projectConfig = YuktConfigSchema.parse(raw);
-        // Simple merge
+        // Project config must never raise or lower user-level maxAgentIterations
         return {
           ...this.config,
           ...projectConfig,
-          limits: { ...this.config.limits, ...projectConfig.limits },
+          limits: {
+            ...this.config.limits,
+            ...projectConfig.limits,
+            ...(this.config.limits.maxAgentIterations !== undefined
+              ? { maxAgentIterations: this.config.limits.maxAgentIterations }
+              : { maxAgentIterations: undefined }),
+          },
           context: { ...this.config.context, ...projectConfig.context },
           permissions: { ...this.config.permissions, ...projectConfig.permissions },
           pricing: { ...this.config.pricing, ...projectConfig.pricing },

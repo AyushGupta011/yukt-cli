@@ -13,6 +13,7 @@ export interface InteractiveOptions {
   free?: boolean;
   resume?: string | boolean;
   mode?: string;
+  maxSteps?: number;
   trust?: boolean;
   trustPrompt?: BootstrapOptions['trustPrompt'];
   sandbox?: boolean;
@@ -117,6 +118,12 @@ export async function startInteractive(options: InteractiveOptions) {
 
   eventBus.on('todo.updated', (e) => {
     tuiController?.setTodos(e.todos);
+  });
+
+  eventBus.on('budget.event', (e) => {
+    if (e.iterationsUsed !== undefined) {
+      tuiController?.updateIterationBudget(e.iterationsUsed, e.iterationsLimit);
+    }
   });
 
   // Permission handler — the bridge between DefaultPermissionManager and the TUI
@@ -296,6 +303,7 @@ export async function startInteractive(options: InteractiveOptions) {
       onSelectModel,
       startTime: new Date(),
       maxContextTokens: appContext.configManager.getConfig().context.maxTokens,
+      maxIterations: appContext.safetyLayer.getBudgetLimits().maxAgentIterations,
       availableModels,
     })
   );

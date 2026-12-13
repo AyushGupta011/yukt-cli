@@ -272,6 +272,20 @@ export class AgentRuntime {
 
         steps += 1;
         context.safety.recordAgentIteration();
+        const iterUsageSnapshot = context.safety.getBudgetUsage();
+        const iterLimitsSnapshot = context.safety.getBudgetLimits();
+        this.eventBus.emit({
+          type: 'budget.event',
+          sessionId: context.sessionId,
+          limitName: 'maxAgentIterations',
+          exceeded: false,
+          message: '',
+          iterationsUsed: iterUsageSnapshot.agentIterations,
+          iterationsLimit: iterLimitsSnapshot.maxAgentIterations ?? context.limits.maxAgentIterations,
+          toolCallsUsed: iterUsageSnapshot.toolCalls,
+          toolCallsLimit: iterLimitsSnapshot.maxToolCalls ?? context.limits.maxToolCalls,
+          timestamp: new Date(),
+        });
 
         const compacted = await compactAgentContext(context, this.eventBus, false);
         if (compacted.compacted) {

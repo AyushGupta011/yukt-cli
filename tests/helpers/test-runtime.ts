@@ -14,7 +14,12 @@ import {
   SecretDetector,
   WorkspaceGuard,
 } from '../../packages/safety/src/index.js';
-import { AgentResult, EventBus, ExecutionMode } from '../../packages/shared/src/index.js';
+import {
+  AgentResult,
+  DEFAULT_MAX_AGENT_ITERATIONS,
+  EventBus,
+  ExecutionMode,
+} from '../../packages/shared/src/index.js';
 import {
   AutoPermissionManager,
   createDefaultTools,
@@ -70,7 +75,7 @@ export function createTestRuntime(options: TestRuntimeOptions = {}): TestRuntime
 
   const limits: LimitsConfig = {
     maxToolCalls: 100,
-    maxAgentIterations: 3,
+    maxAgentIterations: DEFAULT_MAX_AGENT_ITERATIONS,
     maxRuntimeSeconds: 1800,
     maxFilesChanged: 50,
     maxCommandRuntimeMs: 60000,
