@@ -7,7 +7,7 @@ interface TodoListProps {
   todos: TodoItem[];
 }
 
-export const TodoList: React.FC<TodoListProps> = ({ todos }) => {
+export const TodoList: React.FC<TodoListProps> = React.memo(({ todos }) => {
   if (todos.length === 0) return null;
 
   return (
@@ -36,4 +36,4 @@ export const TodoList: React.FC<TodoListProps> = ({ todos }) => {
       })}
     </Box>
   );
-};
+});

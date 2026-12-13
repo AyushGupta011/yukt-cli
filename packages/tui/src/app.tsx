@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box, useInput } from 'ink';
 import { TodoItem } from '@yukt/shared';
 import { AgentStatus } from './components/AgentPipeline.js';
@@ -91,6 +91,8 @@ export interface AppProps {
 }
 
 const AGENTS = ['code native', 'planner', 'build', 'reviewer', 'researcher'];
+const EMPTY_MODELS: { label: string; value: string }[] = [];
+const STREAM_FLUSH_INTERVAL_MS = 90;
 
 export const App: React.FC<AppProps> = ({
   initialState,
@@ -102,10 +104,10 @@ export const App: React.FC<AppProps> = ({
   model,
   mode = 'edit',
   workspaceName,
-  startTime = new Date(),
+  startTime,
   maxContextTokens = 50000,
   maxIterations,
-  availableModels = [],
+  availableModels = EMPTY_MODELS,
 }) => {
   const [activeModel, setActiveModel] = useState<string>(model);
   const [models, setModels] = useState<{ label: string; value: string }[]>(availableModels);
@@ -116,8 +118,20 @@ export const App: React.FC<AppProps> = ({
   activeAgentRef.current = selectedAgent;
   activeModelRef.current = activeModel;
 
+  const sessionStartMsRef = useRef<number>(startTime ? startTime.getTime() : Date.now());
+  const pendingStreamRef = useRef<string>('');
+  const streamFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
-    setModels(availableModels);
+    setModels((prev) => {
+      if (
+        prev.length === availableModels.length &&
+        prev.every((m, idx) => m.value === availableModels[idx]?.value && m.label === availableModels[idx]?.label)
+      ) {
+        return prev;
+      }
+      return availableModels;
+    });
   }, [availableModels]);
 
   const [state, setState] = useState<AppState>({
@@ -144,137 +158,246 @@ export const App: React.FC<AppProps> = ({
     ...initialState,
   });
 
-  // Derived elapsed time
-  const elapsedMs = Date.now() - startTime.getTime();
-  const elapsedSec = Math.floor(elapsedMs / 1000);
+  // Update elapsed time on a 1s interval only while actively processing so idle renders stay quiet
+  const [elapsedSec, setElapsedSec] = useState<number>(() =>
+    Math.max(0, Math.floor((Date.now() - sessionStartMsRef.current) / 1000)),
+  );
+
+  useEffect(() => {
+    setElapsedSec(Math.max(0, Math.floor((Date.now() - sessionStartMsRef.current) / 1000)));
+    if (!state.isProcessing) return;
+    const timer = setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - sessionStartMsRef.current) / 1000)));
+    }, 1000);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }, [state.isProcessing]);
+
+  useEffect(() => {
+    return () => {
+      if (streamFlushTimerRef.current !== null) {
+        clearTimeout(streamFlushTimerRef.current);
+        streamFlushTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const elapsedStr = `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s`;
 
+  const flushStreamBuffer = useCallback(() => {
+    if (streamFlushTimerRef.current !== null) {
+      clearTimeout(streamFlushTimerRef.current);
+      streamFlushTimerRef.current = null;
+    }
+    const delta = pendingStreamRef.current;
+    if (!delta) return;
+    pendingStreamRef.current = '';
+    setState((s) => ({
+      ...s,
+      streamingContent: s.streamingContent + delta,
+      isStreaming: true,
+    }));
+  }, []);
+
   // Controller — stable callbacks that update state
-  const controller: AppController = {
-    addMessage: useCallback((message) => {
-      setState(s => ({
-        ...s,
-        messages: [
-          ...s.messages,
-          {
-            ...message,
-            agent: message.agent ?? activeAgentRef.current,
-            model: message.model ?? activeModelRef.current,
-          },
-        ],
-      }));
-    }, []),
+  const addMessage = useCallback<AppController['addMessage']>((message) => {
+    setState(s => ({
+      ...s,
+      messages: [
+        ...s.messages,
+        {
+          ...message,
+          agent: message.agent ?? activeAgentRef.current,
+          model: message.model ?? activeModelRef.current,
+        },
+      ],
+    }));
+  }, []);
 
-    setAgents: useCallback((agents) => {
-      setState(s => ({ ...s, agents }));
-    }, []),
+  const setAgents = useCallback<AppController['setAgents']>((agents) => {
+    setState(s => ({ ...s, agents }));
+  }, []);
 
-    updateAgent: useCallback((name, status) => {
-      setState(s => ({
-        ...s,
-        agents: s.agents.map(a => a.name === name ? { ...a, status } : a)
-      }));
-    }, []),
+  const updateAgent = useCallback<AppController['updateAgent']>((name, status) => {
+    setState(s => ({
+      ...s,
+      agents: s.agents.map(a => a.name === name ? { ...a, status } : a)
+    }));
+  }, []);
 
-    addToolExecution: useCallback((tool) => {
-      setState(s => ({ ...s, tools: [...s.tools.slice(-19), tool] })); // keep last 20
-    }, []),
+  const addToolExecution = useCallback<AppController['addToolExecution']>((tool) => {
+    setState(s => ({ ...s, tools: [...s.tools.slice(-19), tool] })); // keep last 20
+  }, []);
 
-    updateTool: useCallback((id, status, message) => {
-      setState(s => ({
-        ...s,
-        tools: s.tools.map(t => t.id === id ? { ...t, status, message } : t)
-      }));
-    }, []),
+  const updateTool = useCallback<AppController['updateTool']>((id, status, message) => {
+    setState(s => ({
+      ...s,
+      tools: s.tools.map(t => t.id === id ? { ...t, status, message } : t)
+    }));
+  }, []);
 
-    setTodos: useCallback((todos) => {
-      setState(s => ({ ...s, todos }));
-    }, []),
+  const setTodos = useCallback<AppController['setTodos']>((todos) => {
+    setState(s => ({ ...s, todos }));
+  }, []);
 
-    appendStream: useCallback((chunk) => {
-      setState(s => ({
-        ...s,
-        streamingContent: s.streamingContent + chunk,
-        isStreaming: true
-      }));
-    }, []),
+  const appendStream = useCallback<AppController['appendStream']>((chunk) => {
+    if (!chunk) return;
+    pendingStreamRef.current += chunk;
+    if (streamFlushTimerRef.current === null) {
+      streamFlushTimerRef.current = setTimeout(flushStreamBuffer, STREAM_FLUSH_INTERVAL_MS);
+      streamFlushTimerRef.current.unref?.();
+    }
+  }, [flushStreamBuffer]);
 
-    setStreaming: useCallback((streaming) => {
-      setState(s => ({ ...s, isStreaming: streaming }));
-    }, []),
+  const setStreaming = useCallback<AppController['setStreaming']>((streaming) => {
+    if (!streaming && streamFlushTimerRef.current !== null) {
+      clearTimeout(streamFlushTimerRef.current);
+      streamFlushTimerRef.current = null;
+    }
+    const delta = !streaming ? pendingStreamRef.current : '';
+    if (!streaming) {
+      pendingStreamRef.current = '';
+    }
+    setState(s => ({
+      ...s,
+      ...(delta ? { streamingContent: s.streamingContent + delta } : {}),
+      isStreaming: streaming,
+    }));
+  }, []);
 
-    clearStream: useCallback(() => {
-      setState(s => ({ ...s, streamingContent: '', isStreaming: false }));
-    }, []),
+  const clearStream = useCallback<AppController['clearStream']>(() => {
+    if (streamFlushTimerRef.current !== null) {
+      clearTimeout(streamFlushTimerRef.current);
+      streamFlushTimerRef.current = null;
+    }
+    pendingStreamRef.current = '';
+    setState(s => ({ ...s, streamingContent: '', isStreaming: false }));
+  }, []);
 
-    setProcessing: useCallback((processing) => {
-      setState(s => ({ ...s, isProcessing: processing }));
-    }, []),
+  const setProcessing = useCallback<AppController['setProcessing']>((processing) => {
+    setState(s => ({ ...s, isProcessing: processing }));
+  }, []);
 
-    requestPermission: useCallback((toolName, command) => {
-      setState(s => ({ ...s, permissionRequest: { toolName, command } }));
-    }, []),
+  const requestPermission = useCallback<AppController['requestPermission']>((toolName, command) => {
+    setState(s => ({ ...s, permissionRequest: { toolName, command } }));
+  }, []);
 
-    clearPermission: useCallback(() => {
-      setState(s => ({ ...s, permissionRequest: null }));
-    }, []),
+  const clearPermission = useCallback<AppController['clearPermission']>(() => {
+    setState(s => ({ ...s, permissionRequest: null }));
+  }, []);
 
-    requestContinueIterations: useCallback((request) => {
-      setState(s => ({ ...s, continueRequest: request }));
-    }, []),
+  const requestContinueIterations = useCallback<AppController['requestContinueIterations']>((request) => {
+    setState(s => ({ ...s, continueRequest: request }));
+  }, []);
 
-    clearContinueRequest: useCallback(() => {
-      setState(s => ({ ...s, continueRequest: null }));
-    }, []),
+  const clearContinueRequest = useCallback<AppController['clearContinueRequest']>(() => {
+    setState(s => ({ ...s, continueRequest: null }));
+  }, []);
 
-    setError: useCallback((error) => {
-      setState(s => ({ ...s, error, isProcessing: false, isStreaming: false }));
-    }, []),
+  const setError = useCallback<AppController['setError']>((error) => {
+    if (streamFlushTimerRef.current !== null) {
+      clearTimeout(streamFlushTimerRef.current);
+      streamFlushTimerRef.current = null;
+    }
+    pendingStreamRef.current = '';
+    setState(s => ({ ...s, error, isProcessing: false, isStreaming: false }));
+  }, []);
 
-    clearError: useCallback(() => {
-      setState(s => ({ ...s, error: null }));
-    }, []),
+  const clearError = useCallback<AppController['clearError']>(() => {
+    setState(s => ({ ...s, error: null }));
+  }, []);
 
-    addTokens: useCallback((count) => {
-      setState(s => ({ ...s, tokenUsage: s.tokenUsage + count }));
-    }, []),
+  const addTokens = useCallback<AppController['addTokens']>((count) => {
+    setState(s => ({ ...s, tokenUsage: s.tokenUsage + count }));
+  }, []);
 
-    addCost: useCallback((usd, known = true) => {
-      setState(s => ({
-        ...s,
-        costUsd: s.costUsd + (typeof usd === 'number' && Number.isFinite(usd) ? usd : 0),
-        costUnknown: s.costUnknown || !known || usd === null || usd === undefined,
-      }));
-    }, []),
+  const addCost = useCallback<AppController['addCost']>((usd, known = true) => {
+    setState(s => ({
+      ...s,
+      costUsd: s.costUsd + (typeof usd === 'number' && Number.isFinite(usd) ? usd : 0),
+      costUnknown: s.costUnknown || !known || usd === null || usd === undefined,
+    }));
+  }, []);
 
-    setMode: useCallback((nextMode) => {
-      setState(s => ({ ...s, mode: nextMode }));
-    }, []),
+  const setMode = useCallback<AppController['setMode']>((nextMode) => {
+    setState(s => ({ ...s, mode: nextMode }));
+  }, []);
 
-    setContextMeter: useCallback((tokens, maxTokens) => {
-      setState(s => ({ ...s, contextTokens: tokens, maxContextTokens: maxTokens }));
-    }, []),
+  const setContextMeter = useCallback<AppController['setContextMeter']>((tokens, maxTokens) => {
+    setState(s => ({ ...s, contextTokens: tokens, maxContextTokens: maxTokens }));
+  }, []);
 
-    incrementToolCalls: useCallback(() => {
-      setState(s => ({ ...s, toolCallCount: s.toolCallCount + 1 }));
-    }, []),
+  const incrementToolCalls = useCallback<AppController['incrementToolCalls']>(() => {
+    setState(s => ({ ...s, toolCallCount: s.toolCallCount + 1 }));
+  }, []);
 
-    updateIterationBudget: useCallback((used, limit) => {
-      setState(s => ({
-        ...s,
-        iterationsUsed: used,
-        ...(limit !== undefined ? { iterationsLimit: limit } : {}),
-      }));
-    }, []),
+  const updateIterationBudget = useCallback<AppController['updateIterationBudget']>((used, limit) => {
+    setState(s => ({
+      ...s,
+      iterationsUsed: used,
+      ...(limit !== undefined ? { iterationsLimit: limit } : {}),
+    }));
+  }, []);
 
-    setAvailableModels: useCallback((nextModels) => {
-      setModels(nextModels);
-    }, []),
+  const setAvailableModels = useCallback<AppController['setAvailableModels']>((nextModels) => {
+    setModels(nextModels);
+  }, []);
 
-    setActiveModel: useCallback((nextModel) => {
-      setActiveModel(nextModel);
-    }, []),
-  };
+  const updateActiveModel = useCallback<AppController['setActiveModel']>((nextModel) => {
+    setActiveModel(nextModel);
+  }, []);
+
+  const controller = useMemo<AppController>(() => ({
+    addMessage,
+    setAgents,
+    updateAgent,
+    addToolExecution,
+    updateTool,
+    setTodos,
+    appendStream,
+    setStreaming,
+    clearStream,
+    setProcessing,
+    requestPermission,
+    clearPermission,
+    requestContinueIterations,
+    clearContinueRequest,
+    setError,
+    clearError,
+    addTokens,
+    addCost,
+    setMode,
+    setContextMeter,
+    incrementToolCalls,
+    updateIterationBudget,
+    setAvailableModels,
+    setActiveModel: updateActiveModel,
+  }), [
+    addMessage,
+    setAgents,
+    updateAgent,
+    addToolExecution,
+    updateTool,
+    setTodos,
+    appendStream,
+    setStreaming,
+    clearStream,
+    setProcessing,
+    requestPermission,
+    clearPermission,
+    requestContinueIterations,
+    clearContinueRequest,
+    setError,
+    clearError,
+    addTokens,
+    addCost,
+    setMode,
+    setContextMeter,
+    incrementToolCalls,
+    updateIterationBudget,
+    setAvailableModels,
+    updateActiveModel,
+  ]);
 
   const [dialogState, setDialogState] = useState<{ type: 'agents' | 'models' | 'connect_provider' | 'input_api_key', provider?: string } | null>(null);
 
@@ -321,35 +444,38 @@ export const App: React.FC<AppProps> = ({
 
   const showSplash = state.messages.length === 0 && !state.isProcessing && !state.isStreaming && !state.error && !dialogState;
 
+  if (showSplash) {
+    return (
+      <SplashView
+        onSubmit={handleSubmit}
+        model={activeModel}
+        workspaceName={workspaceName}
+        activeAgent={selectedAgent}
+        onSwitchAgent={() => setSelectedAgentIndex((i) => (i + 1) % AGENTS.length)}
+      />
+    );
+  }
+
   return (
-    <Box flexDirection="column" height="100%">
-      {showSplash ? (
-        <SplashView
-          onSubmit={handleSubmit}
-          model={activeModel}
-          workspaceName={workspaceName}
-          activeAgent={selectedAgent}
-          onSwitchAgent={() => setSelectedAgentIndex((i) => (i + 1) % AGENTS.length)}
-        />
-      ) : (
-        <>
-          <Box flexDirection="column" flexGrow={1} overflowY="hidden">
-            {state.error && (
-              <ErrorDisplay
-                error={state.error}
-                onDismiss={() => controller.clearError()}
-              />
-            )}
-            {/* {state.agents.length > 0 && <AgentPipeline agents={state.agents} />} */}
-            <MessageList 
-              messages={state.messages} 
-              activeAgent={selectedAgent}
-              activeModel={activeModel}
-            />
+    <Box flexDirection="column">
+      <MessageList
+        messages={state.messages}
+        activeAgent={selectedAgent}
+        activeModel={activeModel}
+        useStatic
+      />
 
-            <StreamingOutput content={state.streamingContent} isStreaming={state.isStreaming} />
+      <Box flexDirection="column">
+        {state.error && (
+          <ErrorDisplay
+            error={state.error}
+            onDismiss={() => controller.clearError()}
+          />
+        )}
 
-            <ToolStatus tools={state.tools} />
+        <StreamingOutput content={state.streamingContent} isStreaming={state.isStreaming} />
+
+        <ToolStatus tools={state.tools} />
 
             <TodoList todos={state.todos} />
 
@@ -483,8 +609,6 @@ export const App: React.FC<AppProps> = ({
               isProcessing={state.isProcessing}
             />
           </Box>
-        </>
-      )}
     </Box>
   );
 };

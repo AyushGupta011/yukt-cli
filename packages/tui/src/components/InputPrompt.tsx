@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Box, Text, useInput, useStdout } from 'ink';
 import { CommandPalette, COMMANDS } from './CommandPalette.js';
+import { useSpinnerTick } from './PulseSpinner.js';
 import { theme } from '../theme.js';
 
 interface InputPromptProps {
@@ -207,13 +208,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   const statusTotal = statusPrefix.length + statusStr.length;
   const padding2 = Math.max(0, safeWidth - 1 - statusTotal);
 
-  const [tick, setTick] = useState(0);
-
-  useEffect(() => {
-    if (!isDisabled) return;
-    const interval = setInterval(() => setTick((t) => t + 1), 80);
-    return () => clearInterval(interval);
-  }, [isDisabled]);
+  const tick = useSpinnerTick(Boolean(isDisabled));
 
   const getBorderColor = (lineIndex: number) => {
     if (!isDisabled) return theme.colors.primary;
@@ -244,7 +239,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   };
 
   return (
-    <Box marginY={1} flexDirection="column" flexShrink={0}>
+    <Box flexDirection="column" flexShrink={0}>
       {isCommandMode && filteredCommands.length > 0 && (
         <Box marginBottom={1} flexShrink={0}>
           <CommandPalette options={filteredCommands} selectedIndex={selectedIndex} />

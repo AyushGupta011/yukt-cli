@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import React, { useMemo, useState } from 'react';
+import { Box, Text, useInput, useStdout } from 'ink';
 import { renderMarkdown } from '../renderer.js';
 import { theme } from '../theme.js';
 
@@ -8,8 +8,9 @@ interface StreamingOutputProps {
   isStreaming: boolean;
 }
 
-export const StreamingOutput: React.FC<StreamingOutputProps> = ({ content, isStreaming }) => {
+export const StreamingOutput: React.FC<StreamingOutputProps> = React.memo(({ content, isStreaming }) => {
   const [isExpanded, setIsExpanded] = useState(false);
+  const { stdout } = useStdout();
 
   useInput((input, key) => {
     if (isStreaming && (input.toLowerCase() === 'v' || key.return)) {
@@ -17,8 +18,17 @@ export const StreamingOutput: React.FC<StreamingOutputProps> = ({ content, isStr
     }
   });
 
+  const maxPreviewLines = Math.max(4, Math.min(10, Math.floor((stdout?.rows || 24) / 3)));
+  const renderedMarkdown = useMemo(() => {
+    if (!isExpanded || !content) return '';
+    const rendered = renderMarkdown(content);
+    const lines = rendered.split('\n');
+    if (lines.length <= maxPreviewLines) return rendered;
+    return ['…', ...lines.slice(-maxPreviewLines)].join('\n');
+  }, [isExpanded, content, maxPreviewLines]);
+
   if (!content && !isStreaming) return null;
-  
+
   return (
     <Box flexDirection="column" marginY={theme.spacing.sectionGap} paddingRight={2}>
       <Box marginBottom={0}>
@@ -27,16 +37,16 @@ export const StreamingOutput: React.FC<StreamingOutputProps> = ({ content, isStr
         </Text>
       </Box>
       {isExpanded && (
-        <Box 
-          borderStyle={theme.border.style} 
-          borderColor={theme.colors.borderAccent} 
-          paddingX={theme.spacing.containerPadX} 
+        <Box
+          borderStyle={theme.border.style}
+          borderColor={theme.colors.borderAccent}
+          paddingX={theme.spacing.containerPadX}
           flexDirection="column"
         >
-          <Text>{renderMarkdown(content)}</Text>
+          <Text>{renderedMarkdown}</Text>
           {isStreaming && <Text color={theme.colors.textDim}> █</Text>}
         </Box>
       )}
     </Box>
   );
-};
+});
