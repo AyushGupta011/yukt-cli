@@ -39,7 +39,14 @@ for (const docFile of ['README.md', 'LICENSE']) {
   if (fs.existsSync(src)) {
     if (docFile === 'README.md') {
       const cdnBase = `https://cdn.jsdelivr.net/npm/${pkgName}@${pkgVersion}/assets/`;
-      const content = fs.readFileSync(src, 'utf8').replace(/\.\/apps\/cli\/assets\//g, cdnBase);
+      const ghBlob = 'https://github.com/AyushGupta011/yukt-cli/blob/main/';
+      const ghTree = 'https://github.com/AyushGupta011/yukt-cli/tree/main/';
+      const content = fs
+        .readFileSync(src, 'utf8')
+        .replace(/\.\/apps\/cli\/assets\//g, cdnBase)
+        .replace(/\]\(\.\/evals\/tasks\)/g, `](${ghTree}evals/tasks)`)
+        .replace(/\]\(\.\/(docs\/[^)]+|evals\/[^)]+|CONTRIBUTING\.md|CHANGELOG\.md|LICENSE)\)/g, `](${ghBlob}$1)`)
+        .replace(/href="\.\/(LICENSE|CONTRIBUTING\.md|CHANGELOG\.md|docs\/[^"]+)"/g, `href="${ghBlob}$1"`);
       fs.writeFileSync(dest, content, 'utf8');
     } else {
       fs.copyFileSync(src, dest);
