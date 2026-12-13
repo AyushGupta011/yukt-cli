@@ -120,7 +120,7 @@ describe('Headless mode budget_exceeded JSON contract and resume', () => {
 
     const cliEntry = path.resolve(process.cwd(), 'apps/cli/dist/index.js');
     let cliExitCode = 0;
-    let cliStdout = '';
+    let cliStdout: string;
     try {
       const res = await execFileAsync(
         process.execPath,

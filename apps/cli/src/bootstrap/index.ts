@@ -760,7 +760,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
 
   const hasConversationHistory = (): boolean => conversationMessages.length > 0;
 
-  let appContextRef: AppContext | undefined;
+  const appContextHolder: { current?: AppContext } = {};
 
   const resumeSession = (
     targetSessionId?: string,
@@ -806,14 +806,14 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     });
     snapshotManager.hydrateFromRecords(restored.checkpoints, restored.initialSnapshotRef);
 
-    if (appContextRef) {
-      appContextRef.sessionId = sessionId;
-      appContextRef.resumed = true;
-      appContextRef.initialMessages = [...conversationMessages];
-      appContextRef.initialTodos = [...sessionTodos];
-      appContextRef.tracePath = traceLogger.getTracePath();
-      appContextRef.snapshotManager = snapshotManager;
-      appContextRef.traceLogger = traceLogger;
+    if (appContextHolder.current) {
+      appContextHolder.current.sessionId = sessionId;
+      appContextHolder.current.resumed = true;
+      appContextHolder.current.initialMessages = [...conversationMessages];
+      appContextHolder.current.initialTodos = [...sessionTodos];
+      appContextHolder.current.tracePath = traceLogger.getTracePath();
+      appContextHolder.current.snapshotManager = snapshotManager;
+      appContextHolder.current.traceLogger = traceLogger;
     }
 
     eventBus.emit({
@@ -882,6 +882,6 @@ export async function bootstrap(options: BootstrapOptions): Promise<AppContext> 
     shutdown,
     createAgentContext,
   };
-  appContextRef = appContextObj;
+  appContextHolder.current = appContextObj;
   return appContextObj;
 }

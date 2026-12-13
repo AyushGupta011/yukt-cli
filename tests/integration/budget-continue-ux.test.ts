@@ -11,7 +11,6 @@ import { bootstrap } from '../../apps/cli/src/bootstrap/index.js';
 import { handleCommand } from '../../apps/cli/src/commands/slash-commands.js';
 import { executeInteractivePrompt } from '../../apps/cli/src/commands/interactive.js';
 import { FakeModel } from '../../packages/models/src/index.js';
-import type { YuktEvent } from '../../packages/shared/src/index.js';
 import { ContinuePrompt } from '../../packages/tui/src/index.js';
 import { createTestRuntime, TestRuntime } from '../helpers/test-runtime.js';
 
@@ -164,7 +163,7 @@ describe('Interactive iteration-limit UX, continuation, checkpoint resume, and s
     });
 
     const app1 = await bootstrap({ directory: workspaceDir, configDir, maxSteps: 2 });
-    let savedSessionId = app1.sessionId;
+    const savedSessionId = app1.sessionId;
     const errorsSet: Array<Error | string | null> = [];
     const messagesAdded: Array<{ role: string; content: string }> = [];
 
