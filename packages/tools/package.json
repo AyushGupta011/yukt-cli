@@ -17,11 +17,11 @@
     "clean": "node ../../scripts/clean.mjs dist"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@yukt/context": "workspace:*",
     "@yukt/shared": "workspace:*",
     "cross-spawn": "^7.1.1",
-    "glob": "^15.0.3",
+    "glob": "^15.0.19",
     "yaml": "^2.9.1",
     "zod": "^4.6.6"
   },

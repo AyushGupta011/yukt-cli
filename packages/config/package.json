@@ -24,6 +24,6 @@
   "dependencies": {
     "@yukt/shared": "workspace:*",
     "zod": "^4.6.6",
-    "fs-extra": "^11.2.0"
+    "fs-extra": "^11.4.1"
   }
 }
