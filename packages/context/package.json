@@ -20,11 +20,11 @@
     "@yukt/config": "workspace:*",
     "@yukt/shared": "workspace:*",
     "js-tiktoken": "^1.0.21",
-    "picomatch": "^4.0.1"
+    "picomatch": "^4.0.7"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "@types/picomatch": "^2.3.3",
+    "@types/picomatch": "^4.0.3",
     "tsup": "^8.5.1",
     "typescript": "^5.7.2"
   }
